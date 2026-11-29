@@ -2,17 +2,17 @@
 
 > 本文件作为仓库内持续维护的开发进度真源，每次完成里程碑合入、上游同步或版本发布时同步更新。
 
-## 一、当前快照（截至 2026-11-29）
+## 一、当前快照（截至 2026-11-30）
 
-| 维度                                   | 当前状态                                                                                                                                                           |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 默认分支与最新代码状态                 | `main` / `develop`（最新功能提交 `0f01eee544`，已补齐 T3/T3 Plus 一键迁移启动弹窗、双库/ACP 复制、桌面端重启 IPC、NSIS 可选安装目录向导及 `10`–`12` 三份规划归档） |
-| 上游同步基线（`upstream-t3code-base`） | `534f28eb75`（`t3code-plus/develop`）                                                                                                                              |
-| 最新已发布桌面版 Release               | `v0.1.0-bytedock.3`（Windows x64 NSIS；本机另有未打 Tag / 未发布的待验测试包 `bytedock.4` / `bytedock.5`，待实机验收后再决定发布）                                 |
-| 上游缝隙台账（`seam-ledger.json`）     | 14 处缝隙，0 违规（`node scripts/check-seams.ts --base upstream-t3code-base` PASS）                                                                                |
-| 零遥测静态门禁                         | 0 违规（`node scripts/check-zero-telemetry.ts` PASS）                                                                                                              |
-| 内置 AI 控制面 MCP 工具                | 9 个 `bytedock_*` 工具（全部经 `mcp-dynamic-bridge` 延迟发现，`layerTools` 零膨胀）                                                                                |
-| OpenSpec 归档与活动变更                | 已归档 3 个（合入 10 份主规格 / 40 条需求至 `openspec/specs/`）；仅余 1 个活动变更 `bytedock-official-bot-channels`（待 QQ 官方通道真机联调后归档）                |
+| 维度                                   | 当前状态                                                                                                                                                                                  |
+| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 默认分支与最新代码状态                 | `main` / `develop`（最新功能提交 `0f01eee544`，已补齐 T3/T3 Plus 一键迁移启动弹窗、双库/ACP 复制、桌面端重启 IPC、NSIS 可选安装目录向导、`10`–`12` 三份规划与首期决策/实机验收归档 `13`） |
+| 上游同步基线（`upstream-t3code-base`） | `534f28eb75`（`t3code-plus/develop`）                                                                                                                                                     |
+| 最新已发布桌面版 Release               | `v0.1.0-bytedock.3`（Windows x64 NSIS；本机另有未打 Tag / 未发布的待验测试包 `bytedock.4` / `bytedock.5`，待实机验收后再决定发布）                                                        |
+| 上游缝隙台账（`seam-ledger.json`）     | 14 处缝隙，0 违规（`node scripts/check-seams.ts --base upstream-t3code-base` PASS）                                                                                                       |
+| 零遥测静态门禁                         | 0 违规（`node scripts/check-zero-telemetry.ts` PASS）                                                                                                                                     |
+| 内置 AI 控制面 MCP 工具                | 9 个 `bytedock_*` 工具（全部经 `mcp-dynamic-bridge` 延迟发现，`layerTools` 零膨胀）                                                                                                       |
+| OpenSpec 归档与活动变更                | 已归档 3 个（合入 10 份主规格 / 40 条需求至 `openspec/specs/`）；仅余 1 个活动变更 `bytedock-official-bot-channels`（待 QQ 官方通道真机联调后归档）                                       |
 
 ---
 
@@ -100,8 +100,9 @@
 ### P0 · 近期人工验收与 OpenSpec 归档
 
 - [x] **Windows 桌面端安装与一键迁移实机验收（PASS，2026-11-29）**：已完成 `D:\AI Program Files\ByteDock` 自定义目录安装、首次启动自动弹窗一键迁移双库与 Antigravity ACP 并自动重启复核。
-- [x] **AI 控制面一期 & 二期桌面端实机审批闭环（PASS，2026-11-29）**：已完成 9 工具活体探测、双段 `EgressProof`、低风险设置/插件热更、实时 UI 总线（通知、12 原语 Dock 看板、Control Center 自动打开）及两条高风险审批单（`builtin.egress-guard` + `host.settings`）人工批准落盘，并已归档 `bytedock-ai-control-plane`、`bytedock-full-ai-control` 与 `bytedock-bots-napcat-qq`（风险策略豁免真机登录）。
+- [x] **AI 控制面一期 & 二期桌面端实机审批闭环与测试配置还原（PASS，2026-11-29 ~ 2026-11-30）**：已完成 9 工具活体探测、双段 `EgressProof`、低风险设置/插件热更、实时 UI 总线（通知、12 原语 Dock 看板、Control Center 自动打开）、两条高风险测试审批（`f73e1264` + `28537af1`）人工批准落盘，并已归档 `bytedock-ai-control-plane`、`bytedock-full-ai-control` 与 `bytedock-bots-napcat-qq`（风险策略豁免真机登录）；2026-11-30 已通过 `83dae3da` / `7b22c3ab` 人工审批完成两项测试配置还原（`enableProviderUpdateChecks: true`、`allowLoopbackHosts: ["127.0.0.1", "localhost", "::1"]`，审计链 `seq 50..54` 核验生效，详见 [13-session-decisions-and-acceptance-archive.md](./13-session-decisions-and-acceptance-archive.md)）。
 - [ ] **QQ 官方零封号通道真机联调（`NOT_RUN`，对应 `bytedock-official-bot-channels` `6.1`，本轮用户暂缓处理）**：在 Control Center **Bots & Channels → QQ Official** 填入本地配置目录 `D:\Project\AgentLearn\DeskCourier\.local` 一键导入本机 `AppID: 1906342119`（同时只读导入 `qq-official\access.json` 白名单），启用连接官方 WebSocket 并用手机 QQ 实测 `/status`、任务派发与 Decision Gate `/approve`；通过后勾选 `6.1` 并归档最后 1 个活动 OpenSpec。
+- [ ] **实机走查已知小缺陷修复（3 项，详见 [13-session-decisions-and-acceptance-archive.md](./13-session-decisions-and-acceptance-archive.md) 第五节）**：① 修复 `BotChannelSetupCard.tsx` 将静态防冲突提醒硬编码误报为「DeskCourier 正在运行」；② 优化独立安装包形态下 QQ 本地配置目录自动探测与目录选择提示；③ 为 Control Center 高风险审批面板补齐实时推送刷新与 10 分钟 TTL 倒计时/过期提示。
 
 ### P1 · 下一阶段产品化增强
 

@@ -58,9 +58,12 @@
   ```powershell
   node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64 --build-version <ver> --output-dir release
   ```
-- **Windows 本机环境常见复用项**：
+- **Windows 本机环境常见复用与避坑项**：
   - 如已编译好 `native/resource-monitor/target/x86_64-pc-windows-msvc/release/t3-resource-monitor.exe` 且环境缺少 MSVC Spectre 库，可设 `$env:T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR = "true"` 复用预编译二进制；
-  - 如 `PATH` 中缺少全局 `pnpm` 导致 staging `vp install --prod` 失败，可在短路径临时目录（如 `D:\bytedock-build-tmp\shim`）提供 `pnpm.cmd`（`@echo off` + `corepack pnpm %*`），并将 `TEMP` / `TMP` 指向短路径目录以规避 Windows 260 字符路径限制；
+  - 务必将打包会话的 `TEMP` / `TMP` 指向无点号短路径且无祖先 `node_modules` 的目录（如 `D:\bytedock-build-tmp`），既可规避 Windows 260 字符路径限制与自包含隔离校验，也可避免 `@electron/asar` 在含点目录（如 `.t3-plus`）下原生二进制解包失配；
+  - 如 `PATH` 中缺少全局 `pnpm` 导致 staging `vp install --prod` 失败，优先注入 Vite+ 托管 `pnpm` 或在短路径临时目录（如 `D:\bytedock-build-tmp\shim`）提供 `pnpm.cmd`（`@echo off` + `corepack pnpm %*`）；
+  - 如 `afterSign` 阶段试跑未签名 `ByteDock.exe` 预热 V8 字节码缓存时被 Windows Defender（`MsMpEng`）锁死进程句柄，可设 `$env:T3CODE_DESKTOP_UNTRUSTED_BUNDLE = "true"` 跳过构建期预热（完整保留文件与原生依赖校验，应用首启自动生成缓存）；
+  - 在未全局注册 `vp` 的 Windows PowerShell 会话执行 `git commit` 前，先将 `<repo>\node_modules\.bin` 前置到 `$env:PATH`，以确保 `.vite-hooks/pre-commit` 可正常调用 `vp staged`；
   - 打包中断或结束后检查 `.desktop-build.lock` 与 `git status`，确保临时修改的 `package.json` 已恢复干净。
 - 发布版本与安装包上传需由开发者明确授权（不自动在每次合并 `main` 时静默发布）。
 
