@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
+import * as NodeWorkerThreads from "node:worker_threads";
 
 import { resolveLegacyReadOnlyImportCandidates } from "@t3tools/shared/bytedockPaths";
 
@@ -16,7 +17,8 @@ export type LegacyImportCategory =
   | "stateDb"
   | "attachments"
   | "usageDb"
-  | "secrets";
+  | "secrets"
+  | "acpRuntime";
 
 const LEGACY_IMPORT_DENYLIST: ReadonlySet<string> = new Set([
   "clerk",
@@ -55,6 +57,7 @@ export interface LegacyImportOptions {
   readonly sourceBaseDir: string;
   readonly sourceBrand?: LegacySourceBrand | undefined;
   readonly targetStateDir: string;
+  readonly targetBaseDir?: string | undefined;
   readonly categories: ReadonlyArray<LegacyImportCategory>;
   readonly overwrite?: boolean | undefined;
   readonly deferLockedStateDb?: boolean | undefined;
@@ -81,6 +84,9 @@ export interface LegacyImportReport {
 
 const SETTINGS_FILES = ["settings.json", "client-settings.json", "desktop-settings.json"] as const;
 const PENDING_STATE_DB_FILENAME = "statev2.sqlite.pending-import";
+const PENDING_USAGE_DB_FILENAME = "usage-estimates.sqlite.pending-import";
+const LEGACY_IMPORT_RECEIPT_FILENAME = "legacy-import-receipt.json";
+const ACP_RELEASE_ID_PATTERN = /^[a-f0-9]{64}$/u;
 
 function resolveUserdataDir(baseDir: string): string {
   const nested = NodePath.join(baseDir, "userdata");
@@ -88,6 +94,165 @@ function resolveUserdataDir(baseDir: string): string {
     return nested;
   }
   return baseDir;
+}
+
+function resolveLegacyRootDir(baseDir: string): string {
+  const normalized = NodePath.resolve(baseDir);
+  if (NodePath.basename(normalized).toLowerCase() === "userdata") {
+    return NodePath.dirname(normalized);
+  }
+  return normalized;
+}
+
+function resolveTargetBaseDir(targetStateDir: string, explicitTargetBaseDir?: string): string {
+  if (explicitTargetBaseDir && explicitTargetBaseDir.trim().length > 0) {
+    return NodePath.resolve(explicitTargetBaseDir);
+  }
+  const normalized = NodePath.resolve(targetStateDir);
+  if (NodePath.basename(normalized).toLowerCase() === "userdata") {
+    return NodePath.dirname(normalized);
+  }
+  return normalized;
+}
+
+/** Resolves the managed Antigravity ACP `<platform>-<arch>` folder name for the current host. */
+export function resolveAcpPlatformArch(): string {
+  // oxlint-disable-next-line t3code/no-global-process-runtime -- synchronous filesystem scanner runs outside Effect context
+  return `${NodeOS.platform()}-${NodeOS.arch()}`;
+}
+
+function isSymbolicLinkSafe(targetPath: string): boolean {
+  try {
+    return NodeFS.lstatSync(targetPath).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+interface AcpRuntimeScanResult {
+  readonly available: boolean;
+  readonly platformArch: string;
+  readonly releaseId: string | null;
+  readonly version: string | null;
+  readonly sourceManagedDir: string;
+  readonly sourceVersionDir: string | null;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+}
+
+/**
+ * Inspects a T3 Code / T3 Code Plus managed Antigravity ACP runtime strictly read-only.
+ * Rejects symlinked roots or version directories to mirror AntigravityInstallation security checks.
+ */
+function inspectAcpRuntimeReadOnly(
+  rootDir: string,
+  platformArch: string = resolveAcpPlatformArch(),
+): AcpRuntimeScanResult {
+  const toolsDir = NodePath.join(rootDir, "tools");
+  const acpDir = NodePath.join(toolsDir, "antigravity-acp");
+  const managedDir = NodePath.join(acpDir, platformArch);
+  const empty: AcpRuntimeScanResult = {
+    available: false,
+    platformArch,
+    releaseId: null,
+    version: null,
+    sourceManagedDir: managedDir,
+    sourceVersionDir: null,
+    fileCount: 0,
+    totalBytes: 0,
+  };
+  if (
+    !NodeFS.existsSync(managedDir) ||
+    isSymbolicLinkSafe(toolsDir) ||
+    isSymbolicLinkSafe(acpDir) ||
+    isSymbolicLinkSafe(managedDir)
+  ) {
+    return empty;
+  }
+  const activePath = NodePath.join(managedDir, "active.json");
+  const versionsDir = NodePath.join(managedDir, "versions");
+  if (
+    !NodeFS.existsSync(activePath) ||
+    isSymbolicLinkSafe(activePath) ||
+    isSymbolicLinkSafe(versionsDir)
+  ) {
+    return empty;
+  }
+  let releaseId: string | null = null;
+  try {
+    const parsed = JSON.parse(NodeFS.readFileSync(activePath, "utf8")) as {
+      readonly releaseId?: unknown;
+    };
+    if (typeof parsed.releaseId === "string" && ACP_RELEASE_ID_PATTERN.test(parsed.releaseId)) {
+      releaseId = parsed.releaseId;
+    }
+  } catch {
+    return empty;
+  }
+  if (!releaseId) return empty;
+
+  const versionDir = NodePath.join(versionsDir, releaseId);
+  if (
+    !NodeFS.existsSync(versionDir) ||
+    isSymbolicLinkSafe(versionDir) ||
+    !NodeFS.statSync(versionDir).isDirectory()
+  ) {
+    return empty;
+  }
+  const recordPath = NodePath.join(versionDir, ".install-complete.json");
+  if (!NodeFS.existsSync(recordPath) || isSymbolicLinkSafe(recordPath)) {
+    return empty;
+  }
+  let version: string | null = null;
+  let executableName: string | null = null;
+  try {
+    const parsed = JSON.parse(NodeFS.readFileSync(recordPath, "utf8")) as {
+      readonly releaseId?: unknown;
+      readonly version?: unknown;
+      readonly executable?: { readonly name?: unknown; readonly bytes?: unknown };
+    };
+    if (parsed.releaseId !== releaseId) return empty;
+    if (typeof parsed.version === "string" && parsed.version.trim().length > 0) {
+      version = parsed.version.trim();
+    }
+    if (
+      typeof parsed.executable?.name === "string" &&
+      parsed.executable.name.length > 0 &&
+      !parsed.executable.name.includes("/") &&
+      !parsed.executable.name.includes("\\")
+    ) {
+      executableName = parsed.executable.name;
+    }
+  } catch {
+    return empty;
+  }
+  if (!executableName) return empty;
+  const executablePath = NodePath.join(versionDir, executableName);
+  if (
+    !NodeFS.existsSync(executablePath) ||
+    isSymbolicLinkSafe(executablePath) ||
+    !NodeFS.statSync(executablePath).isFile()
+  ) {
+    return empty;
+  }
+
+  const versionStats = measurePathStats(versionDir);
+  const activeStats = measurePathStats(activePath);
+  return {
+    available: versionStats.fileCount > 0,
+    platformArch,
+    releaseId,
+    version,
+    sourceManagedDir: managedDir,
+    sourceVersionDir: versionDir,
+    fileCount: versionStats.fileCount + activeStats.fileCount,
+    totalBytes: versionStats.totalBytes + activeStats.totalBytes,
+  };
+}
+
+/** Returns true when a legacy read-only import receipt already exists in the ByteDock state dir. */
+export function hasLegacyImportReceipt(targetStateDir: string): boolean {
+  return NodeFS.existsSync(NodePath.join(targetStateDir, LEGACY_IMPORT_RECEIPT_FILENAME));
 }
 
 function measurePathStats(targetPath: string): {
@@ -244,6 +409,7 @@ export function scanLegacySourceReadOnly(input: {
   const attachmentsStat = measurePathStats(NodePath.join(userdataDir, "attachments"));
   const usageDbStat = measurePathStats(NodePath.join(userdataDir, "usage-estimates.sqlite"));
   const secretsStat = measurePathStats(NodePath.join(userdataDir, "secrets"));
+  const acpMeta = inspectAcpRuntimeReadOnly(resolveLegacyRootDir(input.baseDir));
 
   const categories: ReadonlyArray<LegacyCategorySummary> = [
     {
@@ -298,6 +464,15 @@ export function scanLegacySourceReadOnly(input: {
       totalBytes: secretsStat.totalBytes,
       detail: "secrets/ (provider keys only, excludes clerk & telemetry)",
     },
+    {
+      category: "acpRuntime",
+      available: acpMeta.available,
+      fileCount: acpMeta.fileCount,
+      totalBytes: acpMeta.totalBytes,
+      detail: acpMeta.available
+        ? `Antigravity ACP${acpMeta.version ? ` v${acpMeta.version}` : ""} (${acpMeta.platformArch})`
+        : `Antigravity ACP (${acpMeta.platformArch})`,
+    },
   ];
 
   return {
@@ -305,7 +480,11 @@ export function scanLegacySourceReadOnly(input: {
     baseDir: input.baseDir,
     userdataDir,
     exists: true,
-    schemaCompatible: sqliteMeta.compatible || settingsFiles > 0 || keybindingsStat.fileCount > 0,
+    schemaCompatible:
+      sqliteMeta.compatible ||
+      settingsFiles > 0 ||
+      keybindingsStat.fileCount > 0 ||
+      acpMeta.available,
     projectCount: sqliteMeta.projectCount,
     threadCount: sqliteMeta.threadCount,
     categories,
@@ -323,45 +502,46 @@ export function discoverLegacySourcesReadOnly(
   );
 }
 
-function copyFileSafe(
+async function copyFileSafe(
   src: string,
   dest: string,
   overwrite: boolean,
-): { readonly copied: boolean; readonly bytes: number } {
+): Promise<{ readonly copied: boolean; readonly bytes: number }> {
   if (!NodeFS.existsSync(src)) return { copied: false, bytes: 0 };
   if (NodeFS.existsSync(dest) && !overwrite) {
     return { copied: false, bytes: 0 };
   }
-  NodeFS.mkdirSync(NodePath.dirname(dest), { recursive: true });
+  await NodeFS.promises.mkdir(NodePath.dirname(dest), { recursive: true });
   if (NodeFS.existsSync(dest) && overwrite) {
-    NodeFS.copyFileSync(dest, `${dest}.pre-import.bak`);
+    await NodeFS.promises.copyFile(dest, `${dest}.pre-import.bak`);
   }
   const tmpDest = `${dest}.bytedock-import-tmp`;
-  NodeFS.copyFileSync(src, tmpDest);
-  NodeFS.renameSync(tmpDest, dest);
+  await NodeFS.promises.copyFile(src, tmpDest);
+  await NodeFS.promises.rename(tmpDest, dest);
   return { copied: true, bytes: NodeFS.statSync(dest).size };
 }
 
-function copyDirectorySafe(
+async function copyDirectorySafe(
   srcDir: string,
   destDir: string,
   overwrite: boolean,
-): { readonly filesCopied: number; readonly bytesCopied: number } {
+): Promise<{ readonly filesCopied: number; readonly bytesCopied: number }> {
   if (!NodeFS.existsSync(srcDir)) return { filesCopied: 0, bytesCopied: 0 };
   let filesCopied = 0;
   let bytesCopied = 0;
 
-  const walk = (currentSrc: string, currentDest: string) => {
-    NodeFS.mkdirSync(currentDest, { recursive: true });
-    for (const entry of NodeFS.readdirSync(currentSrc, { withFileTypes: true })) {
+  const walk = async (currentSrc: string, currentDest: string): Promise<void> => {
+    await NodeFS.promises.mkdir(currentDest, { recursive: true });
+    for (const entry of await NodeFS.promises.readdir(currentSrc, { withFileTypes: true })) {
+      if (entry.isSymbolicLink()) continue;
       if (LEGACY_IMPORT_DENYLIST.has(entry.name)) continue;
       if (entry.name.toLowerCase().includes("clerk")) continue;
       const srcPath = NodePath.join(currentSrc, entry.name);
       const destPath = NodePath.join(currentDest, entry.name);
       if (entry.isDirectory()) {
-        walk(srcPath, destPath);
+        await walk(srcPath, destPath);
       } else if (entry.isFile()) {
-        const res = copyFileSafe(srcPath, destPath, overwrite);
+        const res = await copyFileSafe(srcPath, destPath, overwrite);
         if (res.copied) {
           filesCopied += 1;
           bytesCopied += res.bytes;
@@ -370,40 +550,74 @@ function copyDirectorySafe(
     }
   };
 
-  walk(srcDir, destDir);
+  await walk(srcDir, destDir);
   return { filesCopied, bytesCopied };
 }
 
-/**
- * Produces a consistent single-file SQLite snapshot from a live WAL-mode source DB
- * using a strictly read-only connection + `VACUUM INTO`. Never mutates source files.
- */
-function snapshotSqliteReadOnly(sourceDbPath: string, destinationPath: string): number {
+// VACUUM INTO is synchronous. Running it on the RPC thread drops the desktop heartbeat on large databases.
+// Like the server's V1 snapshot worker, this uses only Node built-ins so the packaged app needs no worker asset.
+const snapshotWorkerSource = `
+const { workerData } = require("node:worker_threads");
+const { DatabaseSync } = require("node:sqlite");
+const db = new DatabaseSync(workerData.sourceDbPath, { readOnly: true });
+try {
+  db.prepare("VACUUM INTO ?").run(workerData.tmpPath);
+} finally {
+  db.close();
+}
+`;
+
+/** Publishes a consistent, compact snapshot of the source, including committed WAL pages. */
+async function snapshotSqliteReadOnly(
+  sourceDbPath: string,
+  destinationPath: string,
+): Promise<number> {
   NodeFS.mkdirSync(NodePath.dirname(destinationPath), { recursive: true });
   const tmpPath = `${destinationPath}.vacuum-tmp`;
   if (NodeFS.existsSync(tmpPath)) {
     NodeFS.rmSync(tmpPath, { force: true });
   }
-  const escapedTmp = tmpPath.replaceAll("'", "''");
-  let db: NodeSqlite.DatabaseSync | undefined;
   try {
-    db = new NodeSqlite.DatabaseSync(sourceDbPath, { readOnly: true });
-    db.exec(`VACUUM INTO '${escapedTmp}'`);
+    await new Promise<void>((resolve, reject) => {
+      const worker = new NodeWorkerThreads.Worker(snapshotWorkerSource, {
+        eval: true,
+        workerData: { sourceDbPath, tmpPath },
+      });
+      worker.once("error", reject);
+      worker.once("exit", (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(`Legacy SQLite snapshot worker exited with code ${code}.`));
+      });
+    });
+    await NodeFS.promises.rename(tmpPath, destinationPath);
   } finally {
-    db?.close();
+    await NodeFS.promises.rm(tmpPath, { force: true });
   }
-  if (NodeFS.existsSync(destinationPath)) {
-    NodeFS.rmSync(destinationPath, { force: true });
-  }
-  NodeFS.renameSync(tmpPath, destinationPath);
   return NodeFS.statSync(destinationPath).size;
 }
 
+const activeImportTargets = new Set<string>();
+
 /**
  * Executes a non-destructive read-only import from T3 Code or T3 Code Plus into `~/.bytedock/userdata`.
- * Guarantees zero writes to source paths and stages `statev2.sqlite` safely when target DB is live-locked.
+ * Resolves after the receipt is written. Only one import may own a target's staging files at a time.
  */
-export function runLegacyReadOnlyImport(options: LegacyImportOptions): LegacyImportReport {
+export async function runLegacyReadOnlyImport(
+  options: LegacyImportOptions,
+): Promise<LegacyImportReport> {
+  const target = NodePath.resolve(options.targetStateDir);
+  if (activeImportTargets.has(target))
+    throw new Error("A legacy import is already running for this ByteDock profile.");
+  activeImportTargets.add(target);
+  try {
+    return await copyLegacyCategories(options);
+  } finally {
+    activeImportTargets.delete(target);
+  }
+}
+
+/** Copies the selection in order, then publishes its receipt for the next launch. */
+async function copyLegacyCategories(options: LegacyImportOptions): Promise<LegacyImportReport> {
   const sourceUserdataDir = resolveUserdataDir(options.sourceBaseDir);
   const sourceBrand: LegacySourceBrand =
     options.sourceBrand ??
@@ -435,7 +649,7 @@ export function runLegacyReadOnlyImport(options: LegacyImportOptions): LegacyImp
           if (!NodeFS.existsSync(src)) continue;
           foundAny = true;
           const dest = NodePath.join(options.targetStateDir, filename);
-          const res = copyFileSafe(src, dest, overwrite);
+          const res = await copyFileSafe(src, dest, overwrite);
           if (res.copied) {
             copiedCount += 1;
             copiedBytes += res.bytes;
@@ -457,7 +671,7 @@ export function runLegacyReadOnlyImport(options: LegacyImportOptions): LegacyImp
         if (!NodeFS.existsSync(src)) {
           outcomes.push({ category, status: "skipped-missing", filesCopied: 0, bytesCopied: 0 });
         } else {
-          const res = copyFileSafe(src, dest, overwrite);
+          const res = await copyFileSafe(src, dest, overwrite);
           outcomes.push({
             category,
             status: res.copied ? "imported" : "skipped-exists",
@@ -477,7 +691,7 @@ export function runLegacyReadOnlyImport(options: LegacyImportOptions): LegacyImp
         if (!NodeFS.existsSync(srcDir)) {
           outcomes.push({ category, status: "skipped-missing", filesCopied: 0, bytesCopied: 0 });
         } else {
-          const res = copyDirectorySafe(srcDir, destDir, overwrite);
+          const res = await copyDirectorySafe(srcDir, destDir, overwrite);
           outcomes.push({
             category,
             status: res.filesCopied > 0 ? "imported" : "skipped-exists",
@@ -508,7 +722,7 @@ export function runLegacyReadOnlyImport(options: LegacyImportOptions): LegacyImp
         }
         if (deferLockedStateDb) {
           const stagedPath = NodePath.join(options.targetStateDir, PENDING_STATE_DB_FILENAME);
-          const bytes = snapshotSqliteReadOnly(srcDb, stagedPath);
+          const bytes = await snapshotSqliteReadOnly(srcDb, stagedPath);
           restartRequired = true;
           outcomes.push({
             category,
@@ -519,9 +733,9 @@ export function runLegacyReadOnlyImport(options: LegacyImportOptions): LegacyImp
           });
         } else {
           if (NodeFS.existsSync(targetDb)) {
-            NodeFS.copyFileSync(targetDb, `${targetDb}.pre-import.bak`);
+            await NodeFS.promises.copyFile(targetDb, `${targetDb}.pre-import.bak`);
           }
-          const bytes = snapshotSqliteReadOnly(srcDb, targetDb);
+          const bytes = await snapshotSqliteReadOnly(srcDb, targetDb);
           outcomes.push({
             category,
             status: "imported",
@@ -540,7 +754,7 @@ export function runLegacyReadOnlyImport(options: LegacyImportOptions): LegacyImp
           outcomes.push({ category, status: "skipped-missing", filesCopied: 0, bytesCopied: 0 });
           break;
         }
-        if (NodeFS.existsSync(targetDb) && !overwrite) {
+        if (NodeFS.existsSync(targetDb) && !overwrite && !deferLockedStateDb) {
           outcomes.push({
             category,
             status: "skipped-exists",
@@ -550,13 +764,85 @@ export function runLegacyReadOnlyImport(options: LegacyImportOptions): LegacyImp
           });
           break;
         }
-        const bytes = snapshotSqliteReadOnly(srcDb, targetDb);
+        if (deferLockedStateDb) {
+          const stagedPath = NodePath.join(options.targetStateDir, PENDING_USAGE_DB_FILENAME);
+          const bytes = await snapshotSqliteReadOnly(srcDb, stagedPath);
+          restartRequired = true;
+          outcomes.push({
+            category,
+            status: "staged-for-restart",
+            filesCopied: 1,
+            bytesCopied: bytes,
+            targetPath: stagedPath,
+          });
+        } else {
+          if (NodeFS.existsSync(targetDb)) {
+            await NodeFS.promises.copyFile(targetDb, `${targetDb}.pre-import.bak`);
+          }
+          const bytes = await snapshotSqliteReadOnly(srcDb, targetDb);
+          outcomes.push({
+            category,
+            status: "imported",
+            filesCopied: 1,
+            bytesCopied: bytes,
+            targetPath: targetDb,
+          });
+        }
+        break;
+      }
+
+      case "acpRuntime": {
+        const acpMeta = inspectAcpRuntimeReadOnly(resolveLegacyRootDir(options.sourceBaseDir));
+        if (!acpMeta.available || !acpMeta.releaseId || !acpMeta.sourceVersionDir) {
+          outcomes.push({ category, status: "skipped-missing", filesCopied: 0, bytesCopied: 0 });
+          break;
+        }
+        const targetBaseDir = resolveTargetBaseDir(options.targetStateDir, options.targetBaseDir);
+        const targetManagedDir = NodePath.join(
+          targetBaseDir,
+          "tools",
+          "antigravity-acp",
+          acpMeta.platformArch,
+        );
+        if (NodePath.resolve(acpMeta.sourceManagedDir) === NodePath.resolve(targetManagedDir)) {
+          throw new Error(
+            "Source and target Antigravity ACP runtime directories must be distinct.",
+          );
+        }
+        const targetVersionsDir = NodePath.join(targetManagedDir, "versions");
+        const targetVersionDir = NodePath.join(targetVersionsDir, acpMeta.releaseId);
+        const targetActivePath = NodePath.join(targetManagedDir, "active.json");
+        if (
+          isSymbolicLinkSafe(targetManagedDir) ||
+          isSymbolicLinkSafe(targetVersionsDir) ||
+          isSymbolicLinkSafe(targetVersionDir) ||
+          isSymbolicLinkSafe(targetActivePath)
+        ) {
+          throw new Error("Target Antigravity ACP runtime path must not be a symbolic link.");
+        }
+
+        const versionRes = await copyDirectorySafe(
+          acpMeta.sourceVersionDir,
+          targetVersionDir,
+          overwrite,
+        );
+        const activeRes = await copyFileSafe(
+          NodePath.join(acpMeta.sourceManagedDir, "active.json"),
+          targetActivePath,
+          overwrite,
+        );
+        const filesCopied = versionRes.filesCopied + (activeRes.copied ? 1 : 0);
+        const bytesCopied = versionRes.bytesCopied + activeRes.bytes;
+        if (filesCopied > 0 && deferLockedStateDb) {
+          // AntigravityInstallation caches active.json on server boot; relaunching activates it cleanly.
+          restartRequired = true;
+        }
         outcomes.push({
           category,
-          status: "imported",
-          filesCopied: 1,
-          bytesCopied: bytes,
-          targetPath: targetDb,
+          status: filesCopied > 0 ? "imported" : "skipped-exists",
+          filesCopied,
+          bytesCopied,
+          targetPath: targetManagedDir,
         });
         break;
       }
@@ -574,18 +860,25 @@ export function runLegacyReadOnlyImport(options: LegacyImportOptions): LegacyImp
     outcomes,
   };
 
-  const receiptPath = NodePath.join(options.targetStateDir, "legacy-import-receipt.json");
+  const receiptPath = NodePath.join(options.targetStateDir, LEGACY_IMPORT_RECEIPT_FILENAME);
   NodeFS.writeFileSync(receiptPath, JSON.stringify(report, null, 2), "utf8");
   return report;
 }
 
-/**
- * Promotes a staged `statev2.sqlite.pending-import` snapshot before ByteDock opens its SQLite DB.
- */
-export function applyPendingStateDbImportIfPresent(stateDir: string): boolean {
-  const stagedPath = NodePath.join(stateDir, PENDING_STATE_DB_FILENAME);
+function promotePendingSqliteFile(
+  stateDir: string,
+  pendingFilename: string,
+  targetFilename: string,
+): boolean {
+  const stagedPath = NodePath.join(stateDir, pendingFilename);
+  const targetDb = NodePath.join(stateDir, targetFilename);
+  // Sweep orphaned vacuum-tmp artifacts left by an interrupted or locked live import.
+  for (const staleTmp of [`${targetDb}.vacuum-tmp`, `${stagedPath}.vacuum-tmp`]) {
+    if (NodeFS.existsSync(staleTmp)) {
+      NodeFS.rmSync(staleTmp, { force: true });
+    }
+  }
   if (!NodeFS.existsSync(stagedPath)) return false;
-  const targetDb = NodePath.join(stateDir, "statev2.sqlite");
   if (NodeFS.existsSync(targetDb)) {
     NodeFS.copyFileSync(targetDb, `${targetDb}.pre-import.bak`);
     for (const suffix of ["-wal", "-shm"]) {
@@ -597,4 +890,22 @@ export function applyPendingStateDbImportIfPresent(stateDir: string): boolean {
   }
   NodeFS.renameSync(stagedPath, targetDb);
   return true;
+}
+
+/**
+ * Promotes staged `statev2.sqlite.pending-import` and `usage-estimates.sqlite.pending-import`
+ * snapshots before ByteDock opens its SQLite databases.
+ */
+export function applyPendingStateDbImportIfPresent(stateDir: string): boolean {
+  const promotedState = promotePendingSqliteFile(
+    stateDir,
+    PENDING_STATE_DB_FILENAME,
+    "statev2.sqlite",
+  );
+  const promotedUsage = promotePendingSqliteFile(
+    stateDir,
+    PENDING_USAGE_DB_FILENAME,
+    "usage-estimates.sqlite",
+  );
+  return promotedState || promotedUsage;
 }

@@ -3062,6 +3062,9 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   if (platform === "win") {
     buildConfig.npmRebuild = false;
     buildConfig.nsis = {
+      oneClick: false,
+      perMachine: false,
+      allowToChangeInstallationDirectory: true,
       differentialPackage: true,
       include: "apps/desktop/resources/installer.nsh",
     };
@@ -4046,8 +4049,8 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       : undefined;
   const stagePackageJson: StagePackageJson = {
     t3codeBuildInfo: buildInfo,
-    // Sets the default Windows install folder and updater cache; must differ from the official app.
-    name: "t3code-plus",
+    // Sets the default Windows install folder and updater cache; must differ from T3 Code / T3 Code Plus.
+    name: "bytedock",
     version: appVersion,
     buildVersion: appVersion,
     t3codeCommitHash: commitHash,

@@ -14,6 +14,7 @@ import { TELEGRAM_PLUGIN_ID } from "./channels/TelegramChannelService.ts";
 import { WECOM_PLUGIN_ID } from "./channels/WeComChannelService.ts";
 import {
   discoverLegacySourcesReadOnly,
+  hasLegacyImportReceipt,
   runLegacyReadOnlyImport,
   scanLegacySourceReadOnly,
   type LegacyImportCategory,
@@ -996,6 +997,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
         : [];
       return {
         targetStateDir: input.targetStateDir,
+        hasImportReceipt: hasLegacyImportReceipt(input.targetStateDir),
         sources: [...discovered, ...custom],
       };
     }
@@ -1007,14 +1009,24 @@ export const invokeBuiltinPluginMethod = Effect.fn(
       ) {
         return { error: "sourceBaseDir and non-empty categories are required." };
       }
-      return runLegacyReadOnlyImport({
-        sourceBaseDir: legacyBody.sourceBaseDir,
-        sourceBrand: legacyBody.sourceBrand,
-        targetStateDir: input.targetStateDir,
-        categories: legacyBody.categories,
-        overwrite: legacyBody.overwrite ?? true,
-        deferLockedStateDb:
-          legacyBody.deferLockedStateDb ?? Boolean(pluginConfig.deferLockedStateDb ?? true),
+      const { sourceBaseDir, categories } = legacyBody;
+      return yield* Effect.tryPromise({
+        try: () =>
+          runLegacyReadOnlyImport({
+            sourceBaseDir,
+            sourceBrand: legacyBody.sourceBrand,
+            targetStateDir: input.targetStateDir,
+            categories,
+            overwrite: legacyBody.overwrite ?? true,
+            deferLockedStateDb:
+              legacyBody.deferLockedStateDb ?? Boolean(pluginConfig.deferLockedStateDb ?? true),
+          }),
+        catch: (cause) =>
+          new PluginRpcError({
+            code: "invoke_failed",
+            pluginId: input.pluginId,
+            message: cause instanceof Error ? cause.message : String(cause),
+          }),
       });
     }
   }

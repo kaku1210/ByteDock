@@ -1,0 +1,552 @@
+import { WS_METHODS, type EnvironmentId } from "@t3tools/contracts";
+import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import {
+  createEnvironmentRpcCommand,
+  squashAtomCommandFailure,
+} from "@t3tools/client-runtime/state/runtime";
+import { AsyncResult } from "effect/reactivity";
+import { T, useGT, Var } from "gt-react";
+import { ChevronDownIcon, ChevronRightIcon, DownloadIcon, RefreshCwIcon } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+
+import { connectionAtomRuntime } from "../../connection/runtime";
+import { m } from "../../i18n/messages";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Button } from "../ui/button";
+
+export type LegacyCategory =
+  | "settings"
+  | "keybindings"
+  | "themes"
+  | "stateDb"
+  | "attachments"
+  | "usageDb"
+  | "secrets"
+  | "acpRuntime";
+
+export interface LegacyScanCategory {
+  readonly category: LegacyCategory;
+  readonly available: boolean;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+  readonly detail: string;
+}
+
+export interface LegacyScanSource {
+  readonly brand: "t3-plus" | "t3" | "custom";
+  readonly baseDir: string;
+  readonly userdataDir: string;
+  readonly exists: boolean;
+  readonly schemaCompatible: boolean;
+  readonly projectCount: number | null;
+  readonly threadCount: number | null;
+  readonly categories: ReadonlyArray<LegacyScanCategory>;
+  readonly excludedTelemetryItems: ReadonlyArray<string>;
+}
+
+export interface LegacyScanPayload {
+  readonly targetStateDir?: string;
+  readonly hasImportReceipt?: boolean;
+  readonly sources?: ReadonlyArray<LegacyScanSource>;
+}
+
+export interface LegacyImportOutcome {
+  readonly category: LegacyCategory;
+  readonly status: string;
+  readonly filesCopied: number;
+  readonly bytesCopied: number;
+}
+
+export interface LegacyImportResultPayload {
+  readonly sourceBrand?: string;
+  readonly targetStateDir?: string;
+  readonly restartRequired?: boolean;
+  readonly outcomes?: ReadonlyArray<LegacyImportOutcome>;
+  readonly error?: string;
+}
+
+const legacyInvokeCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
+  label: "bytedock:legacy-importer:invoke",
+  tag: WS_METHODS.pluginsInvoke,
+});
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/** Picks the best detected local T3 Code / T3 Code Plus source that has migratable data. */
+export function pickBestLegacySource(
+  sources: ReadonlyArray<LegacyScanSource>,
+): LegacyScanSource | null {
+  const populated = sources.find(
+    (src) =>
+      src.exists &&
+      src.schemaCompatible &&
+      ((src.projectCount ?? 0) > 0 ||
+        (src.threadCount ?? 0) > 0 ||
+        src.categories.some((cat) => cat.category === "acpRuntime" && cat.available)),
+  );
+  if (populated) return populated;
+  return (
+    sources.find((src) => src.exists && src.schemaCompatible) ??
+    sources.find((s) => s.exists) ??
+    null
+  );
+}
+
+function defaultCategoriesForSource(
+  source: LegacyScanSource | null,
+): ReadonlyArray<LegacyCategory> {
+  if (!source) return [];
+  return source.categories.filter((cat) => cat.available).map((cat) => cat.category);
+}
+
+function canRelaunchDesktopApp(): boolean {
+  return typeof window !== "undefined" && typeof window.desktopBridge?.relaunchApp === "function";
+}
+
+interface LegacyMigrationPanelProps {
+  readonly environmentId: EnvironmentId | null;
+  readonly active?: boolean;
+  readonly mode?: "panel" | "startup";
+  readonly initialScan?: LegacyScanPayload | null;
+  readonly onSkip?: () => void;
+  readonly onImportFinished?: (result: LegacyImportResultPayload) => void;
+}
+
+export function LegacyMigrationPanel({
+  environmentId,
+  active = true,
+  mode = "panel",
+  initialScan = null,
+  onSkip,
+  onImportFinished,
+}: LegacyMigrationPanelProps) {
+  const gt = useGT();
+  const runInvoke = useAtomCommand(legacyInvokeCommand);
+
+  const initialSources = initialScan?.sources ?? [];
+  const initialBest = pickBestLegacySource(initialSources);
+
+  const [busy, setBusy] = useState(false);
+  const [restarting, setRestarting] = useState(false);
+  const [errorText, setErrorText] = useState<string | null>(null);
+  const [targetStateDir, setTargetStateDir] = useState<string>(initialScan?.targetStateDir ?? "");
+  const [scanSources, setScanSources] = useState<ReadonlyArray<LegacyScanSource>>(initialSources);
+  const [selectedSourceDir, setSelectedSourceDir] = useState<string>(initialBest?.baseDir ?? "");
+  const [customSourceDir, setCustomSourceDir] = useState<string>("");
+  const [selectedCategories, setSelectedCategories] = useState<ReadonlyArray<LegacyCategory>>(() =>
+    defaultCategoriesForSource(initialBest),
+  );
+  const [importResult, setImportResult] = useState<LegacyImportResultPayload | null>(null);
+  const [categoriesExpanded, setCategoriesExpanded] = useState<boolean>(mode === "panel");
+  const hasAutoScannedRef = useRef<boolean>(initialSources.length > 0);
+
+  const hasRelaunchBridge = canRelaunchDesktopApp();
+
+  const categoryLabel = (category: LegacyCategory): string => {
+    switch (category) {
+      case "settings":
+        return gt("Settings");
+      case "keybindings":
+        return gt("Keybindings");
+      case "themes":
+        return gt("Themes");
+      case "stateDb":
+        return gt("Projects & Threads");
+      case "attachments":
+        return gt("Attachments");
+      case "usageDb":
+        return gt("Usage History");
+      case "secrets":
+        return gt("Provider Secrets");
+      case "acpRuntime":
+        return gt("Antigravity ACP Runtime");
+    }
+  };
+
+  const applyScanPayload = (payload: LegacyScanPayload) => {
+    const sources = payload.sources ?? [];
+    setTargetStateDir(payload.targetStateDir ?? "");
+    setScanSources(sources);
+    const best = pickBestLegacySource(sources);
+    if (best) {
+      setSelectedSourceDir(best.baseDir);
+      setSelectedCategories(defaultCategoriesForSource(best));
+    }
+  };
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- auto-scans local T3 Code / T3 Code Plus directories when the migration view opens so counts stay fresh
+  useEffect(() => {
+    if (!active) {
+      if (mode === "panel") {
+        hasAutoScannedRef.current = false;
+      }
+      return;
+    }
+    if (!environmentId || hasAutoScannedRef.current) return;
+    hasAutoScannedRef.current = true;
+    let cancelled = false;
+    void (async () => {
+      setBusy(true);
+      setErrorText(null);
+      const res = await runInvoke({
+        environmentId,
+        input: {
+          pluginId: "builtin.legacy-importer",
+          method: "scan",
+          payload: {},
+        },
+      });
+      if (cancelled) return;
+      if (AsyncResult.isSuccess(res) && res.value.result) {
+        const payload = res.value.result as LegacyScanPayload;
+        const sources = payload.sources ?? [];
+        setTargetStateDir(payload.targetStateDir ?? "");
+        setScanSources(sources);
+        const best = pickBestLegacySource(sources);
+        if (best) {
+          setSelectedSourceDir(best.baseDir);
+          setSelectedCategories(defaultCategoriesForSource(best));
+        }
+      } else {
+        setErrorText(gt("Failed to scan local T3 Code / T3 Code Plus directories."));
+      }
+      setBusy(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [active, environmentId, gt, mode, runInvoke]);
+
+  const handleScanLegacy = async () => {
+    if (!environmentId) {
+      setErrorText(gt("No connected ByteDock server environment."));
+      return;
+    }
+    setBusy(true);
+    setErrorText(null);
+    setImportResult(null);
+    const res = await runInvoke({
+      environmentId,
+      input: {
+        pluginId: "builtin.legacy-importer",
+        method: "scan",
+        payload: customSourceDir.trim() ? { customSourceDir: customSourceDir.trim() } : {},
+      },
+    });
+    if (AsyncResult.isSuccess(res) && res.value.result) {
+      applyScanPayload(res.value.result as LegacyScanPayload);
+    } else {
+      setErrorText(gt("Failed to scan local T3 Code / T3 Code Plus directories."));
+    }
+    setBusy(false);
+  };
+
+  const handleSelectSource = (src: LegacyScanSource) => {
+    setSelectedSourceDir(src.baseDir);
+    setSelectedCategories(defaultCategoriesForSource(src));
+    setImportResult(null);
+    setErrorText(null);
+  };
+
+  const toggleCategory = (category: LegacyCategory) => {
+    setSelectedCategories((prev) =>
+      prev.includes(category) ? prev.filter((item) => item !== category) : [...prev, category],
+    );
+  };
+
+  const triggerRelaunch = async () => {
+    if (!canRelaunchDesktopApp()) return;
+    setRestarting(true);
+    try {
+      const ok = await window.desktopBridge?.relaunchApp?.("legacy-t3-migration");
+      if (ok === false) {
+        setRestarting(false);
+      }
+    } catch {
+      setRestarting(false);
+      setErrorText(gt("Import succeeded, but automatic restart failed. Please restart ByteDock."));
+    }
+  };
+
+  const activeSource = scanSources.find((s) => s.baseDir === selectedSourceDir) ?? null;
+  const effectiveCategories = activeSource
+    ? selectedCategories.filter((cat) =>
+        activeSource.categories.some((entry) => entry.category === cat && entry.available),
+      )
+    : [];
+
+  const handleRunOneClickImport = async () => {
+    if (!environmentId) {
+      setErrorText(gt("No connected ByteDock server environment."));
+      return;
+    }
+    if (!activeSource || effectiveCategories.length === 0) return;
+    setBusy(true);
+    setErrorText(null);
+    setImportResult(null);
+    const res = await runInvoke({
+      environmentId,
+      input: {
+        pluginId: "builtin.legacy-importer",
+        method: "import",
+        payload: {
+          sourceBaseDir: activeSource.baseDir,
+          sourceBrand: activeSource.brand,
+          categories: effectiveCategories,
+          overwrite: true,
+          deferLockedStateDb: true,
+        },
+      },
+    });
+    if (AsyncResult.isSuccess(res) && res.value.result) {
+      const payload = res.value.result as LegacyImportResultPayload;
+      setImportResult(payload);
+      setBusy(false);
+      if (!payload.error) {
+        onImportFinished?.(payload);
+        if (payload.restartRequired && canRelaunchDesktopApp()) {
+          await triggerRelaunch();
+        }
+      }
+    } else {
+      const reason = AsyncResult.isFailure(res)
+        ? errorDisplayMessage(squashAtomCommandFailure(res), m)
+        : null;
+      setErrorText(reason ?? gt("Legacy read-only import failed."));
+      setBusy(false);
+    }
+  };
+
+  const selectedTotalBytes = activeSource
+    ? activeSource.categories
+        .filter((cat) => cat.available && effectiveCategories.includes(cat.category))
+        .reduce((acc, cat) => acc + cat.totalBytes, 0)
+    : 0;
+
+  return (
+    <div className="flex flex-col gap-3">
+      {errorText ? (
+        <div className="rounded-md border border-error/30 bg-error-surface px-3 py-2 text-xs text-error">
+          {errorText}
+        </div>
+      ) : null}
+
+      <p className="text-xs text-muted-foreground">
+        <T>
+          Reads ~/.t3 (T3 Code) and ~/.t3-plus (T3 Code Plus) strictly read-only. Never modifies
+          source folders and excludes telemetry/Clerk artifacts.
+        </T>
+      </p>
+
+      {mode === "panel" ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <input
+            type="text"
+            value={customSourceDir}
+            onChange={(e) => setCustomSourceDir(e.currentTarget.value)}
+            placeholder={gt("Optional custom T3 / T3 Plus folder path")}
+            className="min-w-0 flex-1 rounded-md border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+          />
+          <Button
+            type="button"
+            size="xs"
+            variant="outline"
+            disabled={busy || restarting}
+            onClick={() => void handleScanLegacy()}
+          >
+            <RefreshCwIcon className="size-3.5" />
+            <T>Scan Local Sources</T>
+          </Button>
+        </div>
+      ) : null}
+
+      {targetStateDir ? (
+        <div className="text-xs text-muted-foreground">
+          <T>
+            Target ByteDock userdata: <Var>{targetStateDir}</Var>
+          </T>
+        </div>
+      ) : null}
+
+      {scanSources.length > 0 ? (
+        <div className="flex flex-col gap-2">
+          {scanSources
+            .filter((src) => mode === "panel" || src.exists)
+            .map((src) => {
+              const acpCat = src.categories.find(
+                (cat) => cat.category === "acpRuntime" && cat.available,
+              );
+              return (
+                <label
+                  key={src.baseDir}
+                  className="flex cursor-pointer items-start gap-2 rounded-md border border-border bg-background/60 p-2.5 text-xs"
+                >
+                  <input
+                    type="radio"
+                    name={`legacy-source-${mode}`}
+                    checked={selectedSourceDir === src.baseDir}
+                    disabled={!src.exists || busy || restarting}
+                    onChange={() => handleSelectSource(src)}
+                    className="mt-0.5"
+                  />
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-medium text-foreground">
+                        {src.brand === "t3-plus"
+                          ? gt("T3 Code Plus (~/.t3-plus)")
+                          : src.brand === "t3"
+                            ? gt("T3 Code (~/.t3)")
+                            : src.baseDir}
+                      </span>
+                      <span className="font-mono text-2xs text-muted-foreground">
+                        {src.exists
+                          ? src.schemaCompatible
+                            ? gt("Compatible")
+                            : gt("Empty")
+                          : gt("Not found")}
+                      </span>
+                    </div>
+                    <span className="truncate font-mono text-2xs text-muted-foreground">
+                      {src.userdataDir}
+                    </span>
+                    {src.exists ? (
+                      <span className="text-2xs text-muted-foreground">
+                        <T>
+                          Projects: <Var>{src.projectCount ?? 0}</Var> · Threads:{" "}
+                          <Var>{src.threadCount ?? 0}</Var>
+                        </T>
+                        {acpCat ? ` · ${acpCat.detail}` : ""}
+                      </span>
+                    ) : null}
+                  </div>
+                </label>
+              );
+            })}
+        </div>
+      ) : null}
+
+      {activeSource && activeSource.exists ? (
+        <section className="flex flex-col gap-2 rounded-md border border-border p-3">
+          <div className="flex items-center justify-between gap-2">
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 text-xs font-medium text-foreground hover:text-primary"
+              onClick={() => setCategoriesExpanded((prev) => !prev)}
+            >
+              {categoriesExpanded ? (
+                <ChevronDownIcon className="size-3.5" />
+              ) : (
+                <ChevronRightIcon className="size-3.5" />
+              )}
+              <T>Select Categories to Import (Read-Only Source Copy)</T>
+            </button>
+            <span className="font-mono text-2xs text-muted-foreground">
+              {effectiveCategories.length} · {formatBytes(selectedTotalBytes)}
+            </span>
+          </div>
+
+          {categoriesExpanded ? (
+            <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+              {activeSource.categories.map((cat) => (
+                <label
+                  key={cat.category}
+                  className="flex items-center justify-between gap-2 rounded border border-border/60 px-2 py-1.5 text-xs"
+                >
+                  <span className="flex min-w-0 items-center gap-2">
+                    <input
+                      type="checkbox"
+                      disabled={!cat.available || busy || restarting}
+                      checked={effectiveCategories.includes(cat.category)}
+                      onChange={() => toggleCategory(cat.category)}
+                    />
+                    <span className="truncate font-medium">{categoryLabel(cat.category)}</span>
+                  </span>
+                  <span className="shrink-0 font-mono text-2xs text-muted-foreground">
+                    {cat.available ? formatBytes(cat.totalBytes) : "-"}
+                  </span>
+                </label>
+              ))}
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center justify-end gap-2 pt-1">
+            {onSkip ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="ghost"
+                disabled={busy || restarting}
+                onClick={onSkip}
+              >
+                <T>Skip, use default setup</T>
+              </Button>
+            ) : null}
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              disabled={busy || restarting || effectiveCategories.length === 0}
+              onClick={() => void handleRunOneClickImport()}
+            >
+              <DownloadIcon className="size-3.5" />
+              {restarting ? (
+                <T>Restarting ByteDock…</T>
+              ) : busy ? (
+                <T>Migrating…</T>
+              ) : hasRelaunchBridge ? (
+                <T>One-Click Migrate &amp; Restart</T>
+              ) : (
+                <T>Run Read-Only Import</T>
+              )}
+            </Button>
+          </div>
+        </section>
+      ) : null}
+
+      {importResult ? (
+        <section className="flex flex-col gap-1.5 rounded-md border border-success/30 bg-success/10 p-3 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2 font-medium text-success">
+            <span>
+              {importResult.error ? (
+                importResult.error
+              ) : restarting ? (
+                <T>Migration completed. Restarting ByteDock automatically…</T>
+              ) : importResult.restartRequired ? (
+                <T>Import completed. Restart ByteDock to apply staged databases and ACP runtime.</T>
+              ) : (
+                <T>Import completed safely with zero writes to the source directory.</T>
+              )}
+            </span>
+            {importResult.restartRequired &&
+            !importResult.error &&
+            hasRelaunchBridge &&
+            !restarting ? (
+              <Button
+                type="button"
+                size="xs"
+                variant="default"
+                onClick={() => void triggerRelaunch()}
+              >
+                <RefreshCwIcon className="size-3.5" />
+                <T>Restart ByteDock Now</T>
+              </Button>
+            ) : null}
+          </div>
+          {importResult.outcomes?.map((item) => (
+            <div key={item.category} className="font-mono text-2xs text-foreground">
+              <T>
+                <Var>{categoryLabel(item.category)}</Var>: <Var>{item.status}</Var> (
+                <Var>{item.filesCopied}</Var> files, <Var>{formatBytes(item.bytesCopied)}</Var>)
+              </T>
+            </div>
+          ))}
+        </section>
+      ) : null}
+    </div>
+  );
+}

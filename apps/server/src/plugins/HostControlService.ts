@@ -71,6 +71,7 @@ const VALID_LEGACY_CATEGORIES = new Set<LegacyImportCategory>([
   "attachments",
   "usageDb",
   "secrets",
+  "acpRuntime",
 ]);
 
 const VALID_UI_PRIMITIVES = new Set<string>([
@@ -654,7 +655,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
             message: "Invalid legacy import categories in approval payload.",
           });
         }
-        const report = yield* Effect.try({
+        const report = yield* Effect.tryPromise({
           try: () =>
             runLegacyReadOnlyImport({
               sourceBaseDir: mutation.sourceBaseDir,
@@ -1529,7 +1530,7 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
         }
       }
 
-      const report = yield* Effect.try({
+      const report = yield* Effect.tryPromise({
         try: () =>
           runLegacyReadOnlyImport({
             sourceBaseDir,

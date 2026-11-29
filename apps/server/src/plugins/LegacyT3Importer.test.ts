@@ -5,11 +5,13 @@ import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 import * as NodeSqlite from "node:sqlite";
 
-import { assert, describe, it } from "@effect/vitest";
+import { assert, describe, expect, it } from "@effect/vitest";
 
 import {
   applyPendingStateDbImportIfPresent,
   discoverLegacySourcesReadOnly,
+  hasLegacyImportReceipt,
+  resolveAcpPlatformArch,
   runLegacyReadOnlyImport,
   scanLegacySourceReadOnly,
 } from "./LegacyT3Importer.ts";
@@ -69,11 +71,46 @@ function createLegacyFixture(baseDir: string, label: string) {
       ('thr-2', 'proj-1', 'Thread B (${label})');
   `);
   db.close();
+
+  // Real WAL-mode usage-estimates.sqlite fixture.
+  const usageDbPath = NodePath.join(userdata, "usage-estimates.sqlite");
+  const usageDb = new NodeSqlite.DatabaseSync(usageDbPath);
+  usageDb.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE usage_records (id TEXT PRIMARY KEY, tokens INTEGER NOT NULL);
+    INSERT INTO usage_records (id, tokens) VALUES ('u-1', 4096);
+  `);
+  usageDb.close();
+
+  // Managed Antigravity ACP runtime fixture matching AntigravityInstallation layout.
+  const platformArch = resolveAcpPlatformArch();
+  const releaseId = "7b468fb7b83f0dbd5be39afebc5ce71570de4d1020e248cf1d2461d338f5d0f6";
+  const acpManagedDir = NodePath.join(baseDir, "tools", "antigravity-acp", platformArch);
+  const acpVersionDir = NodePath.join(acpManagedDir, "versions", releaseId);
+  NodeFS.mkdirSync(acpVersionDir, { recursive: true });
+  const exeName = platformArch.startsWith("win32-") ? "agy.exe" : "antigravity";
+  const exeBody = `fake-acp-binary-${label}`;
+  NodeFS.writeFileSync(NodePath.join(acpVersionDir, exeName), exeBody, "utf8");
+  NodeFS.writeFileSync(
+    NodePath.join(acpVersionDir, ".install-complete.json"),
+    JSON.stringify({
+      releaseId,
+      version: "1.5.17",
+      executable: { name: exeName, bytes: Buffer.byteLength(exeBody) },
+    }),
+    "utf8",
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(acpManagedDir, "active.json"),
+    JSON.stringify({ releaseId }),
+    "utf8",
+  );
+
   return userdata;
 }
 
 describe("Unified T3 Code & T3 Code Plus Read-Only Importer", () => {
-  it("auto-discovers both ~/.t3 and ~/.t3-plus, verifies shared compatibility, excludes telemetry, and leaves source strictly read-only", () => {
+  it("auto-discovers both ~/.t3 and ~/.t3-plus, verifies shared compatibility, excludes telemetry, and leaves source strictly read-only", async () => {
     const fakeHome = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "bytedock-import-home-"));
     try {
       const t3Dir = NodePath.join(fakeHome, ".t3");
@@ -102,19 +139,55 @@ describe("Unified T3 Code & T3 Code Plus Read-Only Importer", () => {
       const beforePlusSettingsHash = hashFile(NodePath.join(plusUserdata, "settings.json"));
       const beforeT3SettingsHash = hashFile(NodePath.join(t3Userdata, "settings.json"));
 
-      // 2. Import from T3 Code Plus into isolated ByteDock target (online staged DB mode)
-      const targetPlus = NodePath.join(fakeHome, ".bytedock-from-plus", "userdata");
-      const plusReport = runLegacyReadOnlyImport({
+      // 2. Import from T3 Code Plus into isolated ByteDock target (online staged DB mode + ACP runtime)
+      const targetPlusRoot = NodePath.join(fakeHome, ".bytedock-from-plus");
+      const targetPlus = NodePath.join(targetPlusRoot, "userdata");
+      NodeFS.mkdirSync(targetPlus, { recursive: true });
+      assert.isFalse(hasLegacyImportReceipt(targetPlus));
+      // Simulate an orphaned vacuum-tmp from an interrupted live run to confirm startup cleanup.
+      NodeFS.writeFileSync(
+        NodePath.join(targetPlus, "usage-estimates.sqlite.vacuum-tmp"),
+        "stale-tmp",
+        "utf8",
+      );
+      let ioServed = false;
+      const pendingIo = NodeFS.promises
+        .stat(NodePath.join(plusUserdata, "statev2.sqlite"))
+        .then(() => {
+          ioServed = true;
+        });
+      const plusImport = runLegacyReadOnlyImport({
         sourceBaseDir: t3PlusDir,
         sourceBrand: "t3-plus",
         targetStateDir: targetPlus,
-        categories: ["settings", "keybindings", "themes", "stateDb", "attachments", "secrets"],
+        categories: [
+          "settings",
+          "keybindings",
+          "themes",
+          "stateDb",
+          "attachments",
+          "usageDb",
+          "secrets",
+          "acpRuntime",
+        ],
         overwrite: true,
         deferLockedStateDb: true,
       });
 
+      const duplicate = runLegacyReadOnlyImport({
+        sourceBaseDir: t3PlusDir,
+        targetStateDir: targetPlus,
+        categories: ["stateDb"],
+      });
+      const [plusReport] = await Promise.all([
+        plusImport,
+        expect(duplicate).rejects.toThrow("already running"),
+      ]);
+      assert.isTrue(ioServed, "the server must process I/O before the import finishes");
+      await pendingIo;
       assert.strictEqual(plusReport.sourceReadOnlyVerified, true);
       assert.strictEqual(plusReport.restartRequired, true);
+      assert.isTrue(hasLegacyImportReceipt(targetPlus));
       assert.isTrue(NodeFS.existsSync(NodePath.join(targetPlus, "settings.json")));
       assert.isTrue(NodeFS.existsSync(NodePath.join(targetPlus, "keybindings.json")));
       assert.isTrue(NodeFS.existsSync(NodePath.join(targetPlus, "themes", "zest-dark.json")));
@@ -123,21 +196,52 @@ describe("Unified T3 Code & T3 Code Plus Read-Only Importer", () => {
         NodeFS.existsSync(NodePath.join(targetPlus, "secrets", "provider-env-test.bin")),
       );
       assert.isTrue(NodeFS.existsSync(NodePath.join(targetPlus, "statev2.sqlite.pending-import")));
+      assert.isTrue(
+        NodeFS.existsSync(NodePath.join(targetPlus, "usage-estimates.sqlite.pending-import")),
+      );
+
+      // Verify Antigravity ACP runtime was copied as real files (never symlinks)
+      const platformArch = resolveAcpPlatformArch();
+      const copiedAcpDir = NodePath.join(targetPlusRoot, "tools", "antigravity-acp", platformArch);
+      const copiedActive = NodePath.join(copiedAcpDir, "active.json");
+      const copiedExe = NodePath.join(
+        copiedAcpDir,
+        "versions",
+        "7b468fb7b83f0dbd5be39afebc5ce71570de4d1020e248cf1d2461d338f5d0f6",
+        platformArch.startsWith("win32-") ? "agy.exe" : "antigravity",
+      );
+      assert.isTrue(NodeFS.existsSync(copiedActive));
+      assert.isTrue(NodeFS.existsSync(copiedExe));
+      assert.isFalse(NodeFS.lstatSync(copiedAcpDir).isSymbolicLink());
+      assert.isFalse(NodeFS.lstatSync(copiedExe).isSymbolicLink());
 
       // Telemetry artifacts MUST NOT exist in target
       assert.isFalse(NodeFS.existsSync(NodePath.join(targetPlus, "clerk")));
       assert.isFalse(NodeFS.existsSync(NodePath.join(targetPlus, "anonymous-id")));
       assert.isFalse(NodeFS.existsSync(NodePath.join(targetPlus, "usage-host-id")));
 
-      // Promote pending DB on startup and verify all threads migrated intact
+      // Promote pending DBs on startup and verify stateDb, usageDb, and stale tmp cleanup
       assert.isTrue(applyPendingStateDbImportIfPresent(targetPlus));
+      assert.isFalse(
+        NodeFS.existsSync(NodePath.join(targetPlus, "usage-estimates.sqlite.vacuum-tmp")),
+      );
+      assert.isTrue(NodeFS.existsSync(NodePath.join(targetPlus, "usage-estimates.sqlite")));
+      const promotedUsageDb = new NodeSqlite.DatabaseSync(
+        NodePath.join(targetPlus, "usage-estimates.sqlite"),
+        { readOnly: true },
+      );
+      const usageRow = promotedUsageDb
+        .prepare("SELECT tokens FROM usage_records WHERE id = 'u-1'")
+        .get() as { readonly tokens: number } | undefined;
+      promotedUsageDb.close();
+      assert.strictEqual(usageRow?.tokens, 4096);
       const promotedScan = scanLegacySourceReadOnly({ baseDir: targetPlus, brand: "custom" });
       assert.strictEqual(promotedScan.projectCount, 1);
       assert.strictEqual(promotedScan.threadCount, 2);
 
       // 3. Import from standard T3 Code (~/.t3) with the exact same importer (direct offline DB mode)
       const targetT3 = NodePath.join(fakeHome, ".bytedock-from-t3", "userdata");
-      const t3Report = runLegacyReadOnlyImport({
+      const t3Report = await runLegacyReadOnlyImport({
         sourceBaseDir: t3Dir,
         sourceBrand: "t3",
         targetStateDir: targetT3,
