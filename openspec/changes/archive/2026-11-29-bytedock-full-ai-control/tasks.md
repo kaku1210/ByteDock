@@ -17,5 +17,5 @@
 
 - [x] 4.1 编写并运行 `apps/server/src/plugins.fullControl.test.ts`（2/2 PASS）与 `apps/web/src/components/plugin/PluginSlotStore.test.ts`（4/4 PASS），验证全部 5 个新 MCP 工具、分级审批闭环、子代理/linked/只读拒绝、脚手架路径穿越拦截与前端 UI 指令安全处理。
 - [x] 4.2 运行全量门禁校验：`effect-tsgo`（kernel/server/web 0 error）、`vp fmt`、`vp lint`（0 error）、`vp run knip:check`（3/3 PASS）、`AgentContextBudget.test.ts`（2/2 PASS）、`McpHttpServer.test.ts`（44/44 PASS）、`plugins.controlPlane.test.ts`（5/5 PASS）、`plugins.phase0.test.ts`（2/2 PASS）、`plugins.phase1.test.ts`（2/2 PASS）、`pluginConfigSchemas.test.ts`（5/5 PASS）、`PluginNodeRenderer.test.tsx`（3/3 PASS）、`PluginSandboxFrame.test.ts`（2/2 PASS）、`node scripts/check-seams.ts`（PASS）、`node scripts/check-zero-telemetry.ts`（PASS）、`openspec validate bytedock-full-ai-control --strict`（PASS）。
-- [ ] 4.3 **人工验收 Gate（NOT_RUN）**：后续打包桌面端后由用户实测 AI 通过 MCP 操控 UI 跳转、修改设置与审批高风险宿主操作体验。
+- [x] 4.3 **人工验收 Gate（PASS，2026-11-29 实机闭环）**：已在真实运行中的 ByteDock 桌面端完成端到端走查——验证 9 个 `bytedock_*` 工具与 9/9 宿主服务在线、脱敏读取与低风险设置直改及还原（`sidebarAutoSettleAfterDays: 7 -> 8 -> 7`）、双段 `EgressProof` 全绿、实时 UI 总线推送（通知横幅、12 原语右侧 Dock 看板、自动弹出 Control Center），并触发高风险宿主设置审批单 `28537af1-cd38-410b-a66a-4a0a5c29a51b`（`enableProviderUpdateChecks: true -> false`），由用户在 Control Center 亲手批准并由 `hostMutationExecutor` 原子生效且记入哈希链审计日志（`seq 16..17`）。
 - [x] 4.4 更新 `tasks.md` 实测证据，提交、推送分支并 fast-forward 合并推送至 `main`。

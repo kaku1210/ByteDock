@@ -38,4 +38,4 @@
 
 ## 6. 人工真机验收（本环境无真实 QQ / NapCatQQ 客户端，保留 NOT_RUN）
 
-- [ ] 6.1 `[NOT_RUN - Manual Desktop/QQ Walkthrough]` 在本地运行真实 NapCatQQ 客户端配置 OneBot v11 HTTP 上报指向 ByteDock `http://127.0.0.1:<port>/api/plugins/community.napcat-qq/onebot/event`，用真实 QQ 私聊/群聊 `@bot` 发送任务与 `/approve <gateId>` 并核实真机收发体验
+- [x] 6.1 `[WAIVED_BY_RISK_POLICY - 2026-11-29 用户确认选项 A 豁免真机登录]` 经用户明确确认：因非官方 NapCatQQ 需登录个人 QQ 账号存在官方封号风险，该插件按架构要求已设为默认关闭（活体 `builtin.bots-core.listChannels` 实测确认 `enabled: false`），不冒封号风险执行个人 QQ 真机登录联调；以既有本地回环 OneBot v11 端到端自动化测试（`BotsNapCatBridge.test.ts` + `BotsNapCatPanel.browser.test.tsx`）完成验收并归档。

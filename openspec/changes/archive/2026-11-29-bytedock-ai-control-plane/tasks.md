@@ -25,5 +25,5 @@
 ## 5. 门禁验证、人工审核与交付收尾
 
 - [x] 5.1 全部自动化门禁通过：`packages/plugin-kernel` / `apps/server` / `apps/web` `effect-tsgo tsrs --noEmit` 均为 0 errors/0 warnings；`vp lint` 0 errors；`vp run knip:check` 3/3 PASS；9 个测试集 23/23 PASS（含 `AgentContextBudget.test.ts`）；`node scripts/check-seams.ts` PASS（16 改动文件 / 14 既有缝隙）；`node scripts/check-zero-telemetry.ts` PASS（0 违规）。
-- [ ] 5.2 **人工验收 Gate（NOT_RUN）**：尚未在重新打包后的 Electron 桌面实例中由用户人工走查普通插件启停/配置热更与防火墙人工审批队列交互（需后续如需新安装包时按授权构建并人工确认）。
+- [x] 5.2 **人工验收 Gate（PASS，2026-11-29 实机闭环）**：已在全新安装至 `D:\AI Program Files\ByteDock\ByteDock.exe` 的真实桌面实例中完成全流程走查——普通插件参数热更与还原（`builtin.token-optimizer` `watchdogWarnAfterSec: 45 -> 46 -> 45`）、普通插件启停热更与还原（`builtin.legacy-importer` `true -> false -> true`）、实盘生成 `plugins.yml` 与防篡改哈希链审计日志（`control-plane-audit.jsonl` `seq 1..20`），并触发防火墙高风险审批单 `f73e1264-b2c9-403c-ab69-89c82cbcc321`（`builtin.egress-guard` `egress-loopback-hosts-changed`），由用户在 ByteDock Control Center 亲手点击批准后原子落盘热更（`approval_approved` + `reload_from_disk` + `config_applied`）。
 - [x] 5.3 汇总真实验证结果、未执行的人工验收项（`NOT_RUN`）及残余风险并交付。

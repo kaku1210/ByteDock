@@ -12,7 +12,7 @@
 | 上游缝隙台账（`seam-ledger.json`）     | 14 处缝隙，0 违规（`node scripts/check-seams.ts --base upstream-t3code-base` PASS）                                                                                 |
 | 零遥测静态门禁                         | 0 违规（`node scripts/check-zero-telemetry.ts` PASS）                                                                                                               |
 | 内置 AI 控制面 MCP 工具                | 9 个 `bytedock_*` 工具（全部经 `mcp-dynamic-bridge` 延迟发现，`layerTools` 零膨胀）                                                                                 |
-| OpenSpec 活动变更                      | 4 个（`bytedock-ai-control-plane` / `bytedock-full-ai-control` / `bytedock-bots-napcat-qq` / `bytedock-official-bot-channels`，均待人工验收后归档）                 |
+| OpenSpec 归档与活动变更                | 已归档 3 个（合入 10 份主规格 / 40 条需求至 `openspec/specs/`）；仅余 1 个活动变更 `bytedock-official-bot-channels`（待 QQ 官方通道真机联调后归档）                 |
 
 ---
 
@@ -65,53 +65,51 @@
 
 ### 5.1 本会话最新开发改动（T3 / T3 Plus 一键迁移与可选安装目录向导）
 
-| 验证维度                                                                                                                          | 状态      | 实测记录（2026-11-29）                                                                                 |
-| --------------------------------------------------------------------------------------------------------------------------------- | --------- | ------------------------------------------------------------------------------------------------------ |
-| 上游缝隙台账门禁（`node scripts/check-seams.ts --base upstream-t3code-base`）                                                     | `PASS`    | 223 个变更文件对照 14 处缝隙校验通过，0 违规                                                           |
-| 零遥测静态门禁（`node scripts/check-zero-telemetry.ts`）                                                                          | `PASS`    | `apps/`、`packages/`、`plugins/`、`scripts/` 全检 0 违规                                               |
-| 多语言词条一致性（`node scripts/i18n-check.ts`）                                                                                  | `PASS`    | `apps/web`、`apps/mobile`、`apps/desktop` 词条与源码一致（含全部 10 语言新增迁移文案）                 |
-| 静态检查与死代码（`vp lint --quiet`、`vp run knip:check`）                                                                        | `PASS`    | `vp lint --quiet`：8,058 文件 0 error（23 既有 warning）；`knip:check`：3/3 通过                       |
-| 受影响包类型检查（`vp run --filter @t3tools/contracts --filter @t3tools/desktop --filter t3 --filter @t3tools/web typecheck`）    | `PASS`    | 4/4 包类型检查通过                                                                                     |
-| 服务端定向单测（`LegacyT3Importer.test.ts` / `plugins.controlPlane.test.ts` / `plugins.fullControl.test.ts`）                     | `PASS`    | 3 测试文件 8/8 用例通过（验证 `~/.t3` 与 `~/.t3-plus` 探测、双库与 `acpRuntime` 导入及源目录只读隔离） |
-| Web 浏览器测试（`LegacyMigrationPanel.browser.test.tsx`）                                                                         | `PASS`    | Chromium 实测 1/1 通过（自动扫描、默认全选含 `usageDb` 与 `acpRuntime`、一键导入并调用 `relaunchApp`） |
-| Windows 桌面端真机全流程验收（自定义目录安装 `D:\AI Program Files\ByteDock` + 首次启动自动弹窗一键迁移双库与 ACP + 自动重启复核） | `NOT_RUN` | 已完成本地旧版清理并备妥待验安装包，待用户实机走查确认                                                 |
+| 验证维度                                                                                                                          | 状态   | 实测记录（2026-11-29）                                                                                                                                              |
+| --------------------------------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 上游缝隙台账门禁（`node scripts/check-seams.ts --base upstream-t3code-base`）                                                     | `PASS` | 223 个变更文件对照 14 处缝隙校验通过，0 违规                                                                                                                        |
+| 零遥测静态门禁（`node scripts/check-zero-telemetry.ts`）                                                                          | `PASS` | `apps/`、`packages/`、`plugins/`、`scripts/` 全检 0 违规                                                                                                            |
+| 多语言词条一致性（`node scripts/i18n-check.ts`）                                                                                  | `PASS` | `apps/web`、`apps/mobile`、`apps/desktop` 词条与源码一致（含全部 10 语言新增迁移文案）                                                                              |
+| 静态检查与死代码（`vp lint --quiet`、`vp run knip:check`）                                                                        | `PASS` | `vp lint --quiet`：8,058 文件 0 error（23 既有 warning）；`knip:check`：3/3 通过                                                                                    |
+| 受影响包类型检查（`vp run --filter @t3tools/contracts --filter @t3tools/desktop --filter t3 --filter @t3tools/web typecheck`）    | `PASS` | 4/4 包类型检查通过                                                                                                                                                  |
+| 服务端定向单测（`LegacyT3Importer.test.ts` / `plugins.controlPlane.test.ts` / `plugins.fullControl.test.ts`）                     | `PASS` | 3 测试文件 8/8 用例通过（验证 `~/.t3` 与 `~/.t3-plus` 探测、双库与 `acpRuntime` 导入及源目录只读隔离）                                                              |
+| Web 浏览器测试（`LegacyMigrationPanel.browser.test.tsx`）                                                                         | `PASS` | Chromium 实测 1/1 通过（自动扫描、默认全选含 `usageDb` 与 `acpRuntime`、一键导入并调用 `relaunchApp`）                                                              |
+| Windows 桌面端真机全流程验收（自定义目录安装 `D:\AI Program Files\ByteDock` + 首次启动自动弹窗一键迁移双库与 ACP + 自动重启复核） | `PASS` | 2026-11-29 用户实机走查通过；本机实查 `D:\AI Program Files\ByteDock\ByteDock.exe` 正常运行，`legacy-import-receipt.json` 已生成，Antigravity ACP 与历史线程正常就绪 |
 
 ### 5.2 两份新规划方案登记与状态
 
-| 规划文档                                                                                   | 主题与范围                                                                                                                                                                                  | 当前阶段                 | 代码改动与验证状态                                                                                                                                                     |
-| ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md) | 全平台轻量化远程客户端（`apps/remote` HTML/PWA ≤ 400 KB gzip + `mobile-shell/` 极薄壳）、跨端插件与按需模块、游戏化低扰动通信、极简 Go 中转（`infra/bytedock-relay`）与 Telegram 式 UI 规格 | **规划定稿，待确认开工** | `PLAN_ONLY / NOT_STARTED`：仅文档定稿，仓库零源码改动；明确过渡期原封不动保留现有 `apps/mobile` 直至新版通过真机退役 Gate                                              |
-| [11-cobyte-rebrand-plan.md](./11-cobyte-rebrand-plan.md)                                   | `CoByte` 品牌定名（公网/npm/GitHub 查重）、`cobyte.didyou.eat` 主站与 `byte.didyou.eat` 301 跳转、`kaku1210/CoByte` 个人仓库决策、`ByteDock` + `T3Code` + 图标全仓影响面盘点与 4 波次路线   | **归档留存，暂不实施**   | `PLAN_ONLY / NOT_STARTED`：仓库源码与图标零改动；配套重做的 `CoByte` 视觉审核包已另行产出至仓外独立目录 `D:/Project/AgentLearn/CoByte-Assets-Review`，待审后按指令启动 |
+| 规划文档                                                                                   | 主题与范围                                                                                                                                                                                                                  | 当前阶段               | 代码改动与验证状态                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md) | `CoByte` 全平台极轻远程客户端（`apps/remote` Preact Core ≤ 120 KB gzip + Worker 卸载/虚拟滚动 + `mobile-shell/` 极薄壳）、首轮零信任 E2EE + 设备私钥 PoP 签名、零知识 Go 中转（`infra/cobyte-relay`）与 Telegram 式 UI 规格 | **规划定稿，暂不开工** | `PLAN_ONLY / NOT_STARTED`：仅文档定稿，仓库零源码改动；确立「极致安全与移动端性能流畅」为第一要素，新目录/UI 直用 `CoByte`（方案 B），过渡期原封不动保留现有 `apps/mobile` 直至新版通过真机退役 Gate |
+| [11-cobyte-rebrand-plan.md](./11-cobyte-rebrand-plan.md)                                   | `CoByte` 品牌定名（公网/npm/GitHub 查重）、`cobyte.didyou.eat` 主站与 `byte.didyou.eat` 301 跳转、`kaku1210/CoByte` 个人仓库决策、`ByteDock` + `T3Code` + 图标全仓影响面盘点与 4 波次路线                                   | **归档留存，暂不实施** | `PLAN_ONLY / NOT_STARTED`：仓库源码与图标零改动；配套重做的 `CoByte` 视觉审核包已另行产出至仓外独立目录 `D:/Project/AgentLearn/CoByte-Assets-Review`，待审后按指令启动                               |
 
-### 5.3 活动态 OpenSpec 变更清单（暂不执行 `openspec archive`，待人工实机验收通过后统一归档）
+### 5.3 OpenSpec 变更验收与归档状态台账
 
-| OpenSpec Change                                                                                  | 任务进度 | 自动化验证 | 待补人工实机验收 Gate（`NOT_RUN`）                                                                                   | 归档策略                       |
-| ------------------------------------------------------------------------------------------------ | -------- | ---------- | -------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
-| [bytedock-ai-control-plane](../../openspec/changes/bytedock-ai-control-plane/tasks.md)           | `14/15`  | `PASS`     | `5.2`：Electron 桌面实例人工走查普通插件启停/配置热更与防火墙审批队列交互                                            | 保持活动态，人工验收通过后归档 |
-| [bytedock-full-ai-control](../../openspec/changes/bytedock-full-ai-control/tasks.md)             | `9/10`   | `PASS`     | `4.3`：桌面端实测 AI 通过 MCP 操控 UI 跳转、修改设置与审批高风险宿主操作闭环                                         | 保持活动态，人工验收通过后归档 |
-| [bytedock-bots-napcat-qq](../../openspec/changes/bytedock-bots-napcat-qq/tasks.md)               | `21/22`  | `PASS`     | `6.1`：本地真实 NapCatQQ OneBot v11 客户端连入回环端口实测私聊/群 `@bot` 与 `/approve`                               | 保持活动态，人工验收通过后归档 |
-| [bytedock-official-bot-channels](../../openspec/changes/bytedock-official-bot-channels/tasks.md) | `20/21`  | `PASS`     | `6.1`：桌面端 **Bots & Channels** 一键导入本机 QQ 官方配置（停用 DeskCourier 后），真机实测收发与 Decision Gate 审批 | 保持活动态，人工验收通过后归档 |
+| OpenSpec Change                                                                                                      | 状态       | 任务进度 | 自动化验证 | 人工验收与归档说明                                                                                                                                               |
+| -------------------------------------------------------------------------------------------------------------------- | ---------- | -------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [2026-11-29-bytedock-ai-control-plane](../../openspec/changes/archive/2026-11-29-bytedock-ai-control-plane/tasks.md) | `ARCHIVED` | `15/15`  | `PASS`     | `5.2` 已通过（2026-11-29 实机热更、哈希链审计 `seq 1..20` 及防火墙审批单 `f73e1264` UI 批准落盘），已合入 3 份主规格（14 条需求）至 `openspec/specs/`            |
+| [2026-11-29-bytedock-full-ai-control](../../openspec/changes/archive/2026-11-29-bytedock-full-ai-control/tasks.md)   | `ARCHIVED` | `10/10`  | `PASS`     | `4.3` 已通过（2026-11-29 实机 UI 总线通知/Dock 看板/弹窗、低风险设置直改与高风险设置审批单 `28537af1` 原子生效），已合入 4 份主规格（11 条需求）                 |
+| [2026-11-29-bytedock-bots-napcat-qq](../../openspec/changes/archive/2026-11-29-bytedock-bots-napcat-qq/tasks.md)     | `ARCHIVED` | `22/22`  | `PASS`     | `6.1` 按用户确认因 QQ 封号风险豁免真机登录（活体确认默认关闭），以本地回环 OneBot v11 全链路自动化测试验收，已合入 3 份主规格（15 条需求）                       |
+| [bytedock-official-bot-channels](../../openspec/changes/bytedock-official-bot-channels/tasks.md)                     | `ACTIVE`   | `20/21`  | `PASS`     | 仅剩 `6.1`（`NOT_RUN`）：活体已确认 6 通道默认关闭、本机 `AppID: 1906342119` 就绪且 DeskCourier 未运行，待用户在 Control Center 导入并完成手机 QQ 真机收发后归档 |
 
 ---
 
 ## 六、未执行验收项与下一阶段待办
 
-### P0 · 近期人工验收与 OpenSpec 归档（当前状态：`NOT_RUN`）
+### P0 · 近期人工验收与 OpenSpec 归档
 
-- [ ] 在真实 Windows 桌面端完成一轮综合实机走查（合并覆盖本轮一键迁移/安装向导与上述 4 个 OpenSpec 的人工 Gate）：
-  - 使用支持自定义路径的 NSIS 安装向导安装至 `D:\AI Program Files\ByteDock`，验证首次启动自动弹出迁移向导并一键完成 `~/.t3-plus` 双库（`statev2.sqlite` + `usage-estimates.sqlite`）及 Antigravity ACP 复制与自动重启；
-  - 在对话中实测 AI 调用 `bytedock_ui_control`（打开控制中心、跳转设置页、弹出通知横幅）、`bytedock_settings_control`（低风险直改 + 高风险触发审批）、插件启停/配置热更与防火墙审批闭环；
-  - 打开 Control Center **Bots & Channels**，确认全部 6 个通道插件默认关闭，实测官方通道（如 QQ 官方机器人本机只读一键导入 + 15 分钟一次性配对码 + 真机收发与 Decision Gate `/approve`）及按需复验 NapCatQQ 回环接入；
-- [ ] 上述人工实机验收项逐一确认通过后，勾选对应 `tasks.md` 并对 4 个 OpenSpec 变更统一执行 `openspec archive` 合入 `openspec/specs/`。
+- [x] **Windows 桌面端安装与一键迁移实机验收（PASS，2026-11-29）**：已完成 `D:\AI Program Files\ByteDock` 自定义目录安装、首次启动自动弹窗一键迁移双库与 Antigravity ACP 并自动重启复核。
+- [x] **AI 控制面一期 & 二期桌面端实机审批闭环（PASS，2026-11-29）**：已完成 9 工具活体探测、双段 `EgressProof`、低风险设置/插件热更、实时 UI 总线（通知、12 原语 Dock 看板、Control Center 自动打开）及两条高风险审批单（`builtin.egress-guard` + `host.settings`）人工批准落盘，并已归档 `bytedock-ai-control-plane`、`bytedock-full-ai-control` 与 `bytedock-bots-napcat-qq`（风险策略豁免真机登录）。
+- [ ] **QQ 官方零封号通道真机联调（`NOT_RUN`，对应 `bytedock-official-bot-channels` `6.1`）**：在 Control Center **Bots & Channels → QQ Official** 一键导入本机 `AppID: 1906342119`，启用连接官方 WebSocket 并用手机 QQ 实测 `/status`、任务派发与 Decision Gate `/approve`；通过后勾选 `6.1` 并归档最后 1 个活动 OpenSpec。
 
 ### P1 · 下一阶段产品化增强
 
 - [x] **Token Optimizer & 性能可观测 UI**：常驻单行底栏 `TTFT / 总耗时 / 有效 TPS / 缓存命中率`、单步请求延迟明细（Context X-Ray 三态诚实账单）与防挂死 Watchdog 温和提醒。
-- [x] **Bots Core & NapCatQQ 业务闭环 UI**：`SOUL.md` / `MEMORY.md` 编管、ByteDock 线程绑定、Bot Decision Gate、回环 OneBot v11 Webhook/回发与本地模拟面板（真实 QQ 客户端联调保持 `NOT_RUN` 人工验收项）。
-- [x] **T3 / T3 Plus 一键迁移启动弹窗与 Windows 可选目录安装向导**：首次空工作区自动探测弹窗、双库 + Antigravity ACP 复制、`relaunchApp` 一键重启与 NSIS 目录选择（桌面实机验收保持 `NOT_RUN`）。
+- [x] **Bots Core & NapCatQQ 业务闭环 UI**：`SOUL.md` / `MEMORY.md` 编管、ByteDock 线程绑定、Bot Decision Gate、回环 OneBot v11 Webhook/回发与本地模拟面板（因 QQ 封号风险默认关闭并豁免真机登录，已归档）。
+- [x] **T3 / T3 Plus 一键迁移启动弹窗与 Windows 可选目录安装向导**：首次空工作区自动探测弹窗、双库 + Antigravity ACP 复制、`relaunchApp` 一键重启与 NSIS 目录选择（2026-11-29 Windows 桌面实机验收 `PASS`）。
 - [ ] **工作区壳升级（Dockview 自由分屏）**：以 `Dockview` 替换静态右栏承载插件与多会话自由停靠/布局预设，复用现有 `PluginDockPanelHost` 与 `bytedock_ui_control` 接口。
 - [ ] **高频快捷指令**：输入框固定快捷指令（Pinned Quick Commands）。
-- [ ] **全平台轻量化远程客户端与极简自建中转（规划定稿，待确认开工）**：按 [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md) 推进 `infra/bytedock-relay` + `plugins/plugin-remote-gateway` + `apps/remote`；过渡期完整保留现有 `apps/mobile`。
+- [ ] **`CoByte` 全平台极轻远程客户端与零知识自建中转（规划定稿，暂不开工）**：按 [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md)（第一要素：极致远控安全与移动端性能流畅；首轮 E2EE + PoP 签名 + Preact ≤ 120 KB Core；方案 B 命名）推进 `infra/cobyte-relay` + `plugins/plugin-remote-gateway` + `apps/remote`；过渡期完整保留现有 `apps/mobile`。
 - [ ] **CoByte 品牌更名与全量去 T3 化（归档留存，暂不实施）**：按 [11-cobyte-rebrand-plan.md](./11-cobyte-rebrand-plan.md) 分 4 波次推进，启动前需先确认内部源码脱钩粒度与仓外视觉资产审核定稿。
 
 ### P2 · 长期生态与上游演进
