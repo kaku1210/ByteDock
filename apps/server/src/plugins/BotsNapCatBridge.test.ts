@@ -345,8 +345,21 @@ describe("ByteDock Bots Core & NapCatQQ OneBot v11 end-to-end loop", () => {
           boundThreadId: "thread-qq-1",
         });
 
-        // Point NapCatQQ to local loopback mock OneBot server with tight rateLimit for burst testing later.
+        // All bot channels including community.napcat-qq default to disabled until explicitly enabled.
+        expect(yield* cp.isPluginEnabled("community.napcat-qq")).toBe(false);
+        expect(yield* cp.isPluginEnabled("builtin.channel-qq-official")).toBe(false);
+        expect(yield* cp.isPluginEnabled("builtin.channel-feishu")).toBe(false);
+        expect(yield* cp.isPluginEnabled("builtin.channel-dingtalk")).toBe(false);
+        expect(yield* cp.isPluginEnabled("builtin.channel-telegram")).toBe(false);
+        expect(yield* cp.isPluginEnabled("builtin.channel-wecom")).toBe(false);
+
+        // Point NapCatQQ to local loopback mock OneBot server and opt-in enable it for this live loop test.
         const hostActor = { kind: "host-client" as const, actorId: "test-host" };
+        yield* cp.setPluginEnabled({
+          pluginId: "community.napcat-qq",
+          enabled: true,
+          actor: hostActor,
+        });
         yield* cp.patchPluginConfig({
           pluginId: "community.napcat-qq",
           patch: {

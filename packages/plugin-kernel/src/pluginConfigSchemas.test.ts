@@ -1,6 +1,6 @@
 import { describe, expect, it } from "@effect/vitest";
 
-import { DEFAULT_DENIED_DOMAINS } from "./egressGuard.ts";
+import { createEgressGuard, DEFAULT_DENIED_DOMAINS, isPrivateOrLoopbackIp } from "./egressGuard.ts";
 import {
   assessConfigPatchPrivilege,
   buildEffectiveEgressPolicy,
@@ -9,7 +9,7 @@ import {
   validatePluginConfig,
 } from "./pluginConfigSchemas.ts";
 
-describe("pluginConfigSchemas", () => {
+describe("pluginConfigSchemas & egress hardening", () => {
   it("validates normal builtin plugin config updates and rejects out-of-range fields", () => {
     const validOpt = validatePluginConfig("builtin.token-optimizer", {
       cacheGuardActive: false,
@@ -49,11 +49,25 @@ describe("pluginConfigSchemas", () => {
     expect(unknownField.ok).toBe(false);
   });
 
-  it("blocks plaintext secret keys and token-like values without echoing the secret", () => {
+  it("blocks plaintext secret keys (including camelCase), Telegram tokens, and inline values in *SecretRef without echoing secrets", () => {
     const rawSecret = "sk-supersecretkey1234567890";
-    const keyViolation = findPlaintextSecretViolation({ apiKey: "my-plain-secret" });
-    expect(keyViolation).toBeDefined();
-    expect(keyViolation).not.toContain("my-plain-secret");
+    const tgToken = "123456789:AAH_abcdefghijklmnopqrstuvwxyz1234";
+
+    for (const badPayload of [
+      { apiKey: "my-plain-secret" },
+      { clientSecret: "plain-qq-secret-value" },
+      { appSecret: "plain-feishu-secret" },
+      { corpSecret: "plain-wecom-secret" },
+      { botToken: tgToken },
+      { verificationToken: "plain-verify-token" },
+      { encodingAesKey: "abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG" },
+      { clientSecretRef: "raw-plaintext-secret-stuffed-in-ref" },
+    ]) {
+      const violation = findPlaintextSecretViolation(badPayload);
+      expect(violation).toBeDefined();
+      expect(violation).not.toContain("plain-");
+      expect(violation).not.toContain(tgToken);
+    }
 
     const valueViolation = validatePluginConfig("local.custom", { note: rawSecret });
     expect(valueViolation.ok).toBe(false);
@@ -61,8 +75,15 @@ describe("pluginConfigSchemas", () => {
       expect(valueViolation.message).not.toContain(rawSecret);
     }
 
+    const tgValueViolation = validatePluginConfig("local.custom", { note: tgToken });
+    expect(tgValueViolation.ok).toBe(false);
+    if (!tgValueViolation.ok) {
+      expect(tgValueViolation.message).not.toContain(tgToken);
+    }
+
     const safeRef = validatePluginConfig("local.custom", {
       apiKey: "secret-ref:0123456789abcdef0123456789abcdef",
+      clientSecretRef: "bytedock.qq_official.client_secret",
       tokenBudget: 8000,
     });
     expect(safeRef.ok).toBe(true);
@@ -80,7 +101,41 @@ describe("pluginConfigSchemas", () => {
     expect(effective.deniedDomains).toContain("evil.example.com");
   });
 
-  it("classifies firewall relaxations and sensitive permission expansions as high risk", () => {
+  it("blocks hex IPv4-mapped IPv6 loopback/private SSRF literals and fixes wss default port & invalid-url redaction", () => {
+    expect(isPrivateOrLoopbackIp("::ffff:127.0.0.1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("::ffff:7f00:1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("::ffff:0a00:0001")).toBe(true);
+    expect(isPrivateOrLoopbackIp("::ffff:c0a8:0101")).toBe(true);
+    expect(isPrivateOrLoopbackIp("64:ff9b::1")).toBe(true);
+    expect(isPrivateOrLoopbackIp("93.184.216.34")).toBe(false);
+
+    const guard = createEgressGuard({
+      policy: {
+        mode: "strict",
+        allowedHosts: ["api.sgroup.qq.com"],
+        allowLoopbackHosts: ["127.0.0.1"],
+        deniedDomains: [...DEFAULT_DENIED_DOMAINS],
+        allowUdp: false,
+      },
+    });
+    const wssVerdict = guard.evaluateRequest({
+      pluginId: "builtin.channel-qq-official",
+      url: "wss://api.sgroup.qq.com/websocket",
+      method: "WS",
+    });
+    expect(wssVerdict.allowed).toBe(true);
+    expect(wssVerdict.port).toBe(443);
+
+    const invalidSecretUrl = "not-a-url?corpsecret=SUPER_SECRET_LEAK";
+    const invalidVerdict = guard.evaluateRequest({
+      pluginId: "builtin.channel-wecom",
+      url: invalidSecretUrl,
+    });
+    expect(invalidVerdict.allowed).toBe(false);
+    expect(JSON.stringify(guard.getEvents())).not.toContain("SUPER_SECRET_LEAK");
+  });
+
+  it("classifies firewall relaxations and ANY bot channel config change as high risk (fail-closed)", () => {
     const modeRelax = assessConfigPatchPrivilege({
       pluginId: "builtin.egress-guard",
       prevConfig: { mode: "strict", allowedHosts: ["api.openai.com"] },
@@ -96,44 +151,27 @@ describe("pluginConfigSchemas", () => {
     });
     expect(hostExpand.requiresApproval).toBe(true);
 
+    // All 6 bot channel plugins are fail-closed on ANY config change via MCP (including autoConnect, sandbox, rateLimitPerMin).
     const napcatRate = assessConfigPatchPrivilege({
       pluginId: "community.napcat-qq",
       prevConfig: { rateLimitPerMin: 50, allowedHosts: ["127.0.0.1", "localhost"] },
       nextConfig: { rateLimitPerMin: 80, allowedHosts: ["127.0.0.1", "localhost"] },
     });
-    expect(napcatRate.requiresApproval).toBe(false);
+    expect(napcatRate.requiresApproval).toBe(true);
 
-    const napcatHostExpand = assessConfigPatchPrivilege({
-      pluginId: "community.napcat-qq",
-      prevConfig: { rateLimitPerMin: 50, allowedHosts: ["127.0.0.1", "localhost"] },
-      nextConfig: {
-        rateLimitPerMin: 50,
-        allowedHosts: ["127.0.0.1", "localhost", "10.0.0.5"],
-      },
+    const qqAutoConnect = assessConfigPatchPrivilege({
+      pluginId: "builtin.channel-qq-official",
+      prevConfig: { autoConnect: false, sandbox: false },
+      nextConfig: { autoConnect: true, sandbox: false },
     });
-    expect(napcatHostExpand.requiresApproval).toBe(true);
+    expect(qqAutoConnect.requiresApproval).toBe(true);
 
-    const napcatAllowlistChange = assessConfigPatchPrivilege({
-      pluginId: "community.napcat-qq",
-      prevConfig: {
-        oneBotBaseUrl: "http://127.0.0.1:3000",
-        allowedUserIds: ["10001"],
-        requireAtInGroup: true,
-      },
-      nextConfig: {
-        oneBotBaseUrl: "http://127.0.0.1:3000",
-        allowedUserIds: ["10001", "20002"],
-        requireAtInGroup: true,
-      },
+    const qqNoop = assessConfigPatchPrivilege({
+      pluginId: "builtin.channel-qq-official",
+      prevConfig: { autoConnect: true, sandbox: false },
+      nextConfig: { autoConnect: true, sandbox: false },
     });
-    expect(napcatAllowlistChange.requiresApproval).toBe(true);
-
-    const napcatBaseUrlChange = assessConfigPatchPrivilege({
-      pluginId: "community.napcat-qq",
-      prevConfig: { oneBotBaseUrl: "http://127.0.0.1:3000" },
-      nextConfig: { oneBotBaseUrl: "http://127.0.0.1:9999" },
-    });
-    expect(napcatBaseUrlChange.requiresApproval).toBe(true);
+    expect(qqNoop.requiresApproval).toBe(false);
 
     const botsDisableSoul = assessConfigPatchPrivilege({
       pluginId: "builtin.bots-core",
@@ -141,6 +179,62 @@ describe("pluginConfigSchemas", () => {
       nextConfig: { soulPrefixGuard: false },
     });
     expect(botsDisableSoul.requiresApproval).toBe(true);
+  });
+
+  it("validates all 5 official bot channel configs and pins Telegram/WeCom hosts", () => {
+    const qqOk = validatePluginConfig("builtin.channel-qq-official", {
+      appId: "1906342119",
+      allowedUserIds: ["OPENID_USER_01"],
+      allowedGroupIds: ["OPENID_GROUP_01"],
+    });
+    expect(qqOk.ok).toBe(true);
+    expect(validatePluginConfig("builtin.channel-qq-official", { appId: "not-numeric" }).ok).toBe(
+      false,
+    );
+    expect(
+      validatePluginConfig("builtin.channel-qq-official", {
+        clientSecretRef: "bytedock.other.secret",
+      }).ok,
+    ).toBe(false);
+
+    const feishuOk = validatePluginConfig("builtin.channel-feishu", {
+      domain: "lark",
+      appId: "cli_a1b2c3d4",
+      allowedUserIds: ["ou_123456"],
+      allowedGroupIds: ["oc_987654"],
+    });
+    expect(feishuOk.ok).toBe(true);
+
+    const dingOk = validatePluginConfig("builtin.channel-dingtalk", {
+      clientId: "ding_app_key_123",
+      allowedUserIds: ["$:LWCP_v1:$abc=", "staff123"],
+      allowedGroupIds: ["cidAsXSBLnA=="],
+    });
+    expect(dingOk.ok).toBe(true);
+
+    const tgOk = validatePluginConfig("builtin.channel-telegram", {
+      pollingIntervalSec: 3,
+      allowedUserIds: ["123456789"],
+      allowedGroupIds: ["-1001234567890"],
+    });
+    expect(tgOk.ok).toBe(true);
+    expect(
+      validatePluginConfig("builtin.channel-telegram", {
+        apiBaseUrl: "https://evil.example",
+      }).ok,
+    ).toBe(false);
+
+    const wecomOk = validatePluginConfig("builtin.channel-wecom", {
+      corpId: "ww1234567890",
+      agentId: "1000002",
+      allowedUserIds: ["zhangsan"],
+    });
+    expect(wecomOk.ok).toBe(true);
+    expect(
+      validatePluginConfig("builtin.channel-wecom", {
+        apiBaseUrl: "https://evil.example",
+      }).ok,
+    ).toBe(false);
   });
 
   it("validates NapCatQQ loopback URLs, namespace secretRefs, webhook routes, and legacy defaults", () => {

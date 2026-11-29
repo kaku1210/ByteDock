@@ -11,9 +11,11 @@ import {
   KeyRoundIcon,
   MessageSquareIcon,
   PlayIcon,
+  PowerIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   Trash2Icon,
+  WifiIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 
@@ -21,6 +23,12 @@ import { connectionAtomRuntime } from "../../connection/runtime";
 import { resolvePrimaryEnvironmentHttpUrl } from "../../environments/primary/target";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
+import {
+  BotChannelSetupCard,
+  isOfficialBotChannelId,
+  type BotChannelCatalogItem,
+  type OfficialChannelStatusDetail,
+} from "./BotChannelSetupCard";
 import { PluginNodeRenderer } from "./PluginNodeRenderer";
 import { setPendingDecisionGateCount, usePluginSlotState } from "./PluginSlotStore";
 
@@ -28,6 +36,93 @@ const botsInvokeCommand = createEnvironmentRpcCommand(connectionAtomRuntime, {
   label: "bytedock:bots-napcat:invoke",
   tag: WS_METHODS.pluginsInvoke,
 });
+
+const FALLBACK_CHANNEL_CATALOG: ReadonlyArray<BotChannelCatalogItem> = [
+  {
+    pluginId: "builtin.channel-qq-official",
+    name: "QQ Official Bot",
+    official: true,
+    defaultEnabled: false,
+    enabled: false,
+    transportMode: "websocket",
+    zeroPublicIp: true,
+    secretConfigured: false,
+    allowlistConfigured: false,
+    connectionState: "disconnected",
+    consoleUrl: "https://q.qq.com/",
+    supportsLocalImport: true,
+  },
+  {
+    pluginId: "builtin.channel-feishu",
+    name: "Feishu / Lark Official Bot",
+    official: true,
+    defaultEnabled: false,
+    enabled: false,
+    transportMode: "websocket",
+    zeroPublicIp: true,
+    secretConfigured: false,
+    allowlistConfigured: false,
+    connectionState: "disconnected",
+    consoleUrl: "https://open.feishu.cn/app",
+    supportsLocalImport: false,
+  },
+  {
+    pluginId: "builtin.channel-dingtalk",
+    name: "DingTalk Official Bot",
+    official: true,
+    defaultEnabled: false,
+    enabled: false,
+    transportMode: "websocket",
+    zeroPublicIp: true,
+    secretConfigured: false,
+    allowlistConfigured: false,
+    connectionState: "disconnected",
+    consoleUrl: "https://open-dev.dingtalk.com/",
+    supportsLocalImport: false,
+  },
+  {
+    pluginId: "builtin.channel-telegram",
+    name: "Telegram Official Bot",
+    official: true,
+    defaultEnabled: false,
+    enabled: false,
+    transportMode: "long-polling",
+    zeroPublicIp: true,
+    secretConfigured: false,
+    allowlistConfigured: false,
+    connectionState: "disconnected",
+    consoleUrl: "https://t.me/BotFather",
+    supportsLocalImport: false,
+  },
+  {
+    pluginId: "builtin.channel-wecom",
+    name: "WeCom Official App",
+    official: true,
+    defaultEnabled: false,
+    enabled: false,
+    transportMode: "webhook",
+    zeroPublicIp: false,
+    secretConfigured: false,
+    allowlistConfigured: false,
+    connectionState: "disconnected",
+    consoleUrl: "https://work.weixin.qq.com/wework_admin/frame#apps",
+    supportsLocalImport: false,
+  },
+  {
+    pluginId: "community.napcat-qq",
+    name: "NapCatQQ OneBot v11 (Community)",
+    official: false,
+    defaultEnabled: false,
+    enabled: false,
+    transportMode: "loopback-webhook",
+    zeroPublicIp: true,
+    secretConfigured: false,
+    allowlistConfigured: false,
+    connectionState: "disconnected",
+    consoleUrl: "https://napneko.github.io/",
+    supportsLocalImport: false,
+  },
+];
 
 interface BotDetailView {
   readonly id: string;
@@ -123,32 +218,43 @@ function resolveWebhookDisplayUrl(routePath: string): string {
   }
 }
 
+function getCatalogChannelLabel(pluginId: string, gt: ReturnType<typeof useGT>): string {
+  switch (pluginId) {
+    case "builtin.channel-qq-official":
+      return gt("QQ Official Bot");
+    case "builtin.channel-feishu":
+      return gt("Feishu / Lark");
+    case "builtin.channel-dingtalk":
+      return gt("DingTalk Stream");
+    case "builtin.channel-telegram":
+      return gt("Telegram Bot");
+    case "builtin.channel-wecom":
+      return gt("WeCom App");
+    default:
+      return gt("NapCatQQ (Community)");
+  }
+}
+
 function buildBotsOverviewCard(
   botsState: BotsCoreStatePayload | null,
-  napcatStatus: NapCatStatusPayload | null,
-  napcatUnavailable: boolean,
+  channels: ReadonlyArray<BotChannelCatalogItem>,
   gt: ReturnType<typeof useGT>,
 ): JsonNode {
   const activeBots = botsState ? botsState.bots.filter((b) => b.enabled).length : 0;
   const totalBots = botsState ? botsState.bots.length : 0;
   const pendingGates = botsState?.pendingDecisionGates ?? 0;
-  const channelReady =
-    Boolean(napcatStatus?.secretConfigured) && Boolean(napcatStatus?.allowlistConfigured);
-  const channelLabel = napcatUnavailable
-    ? gt("Disabled")
-    : !napcatStatus
-      ? gt("Loading")
-      : channelReady
-        ? gt("Ready")
-        : !napcatStatus.secretConfigured
-          ? gt("No Secret")
-          : gt("Fail-Closed");
+  const officialChannels = channels.filter((c) => c.official);
+  const enabledOfficial = officialChannels.filter((c) => c.enabled).length;
+  const connectedLive = channels.filter(
+    (c) =>
+      c.enabled && (c.connectionState === "connected" || c.connectionState === "webhook-ready"),
+  ).length;
 
   return {
-    k: "bytedock-bots-napcat-overview",
+    k: "bytedock-bots-channels-overview",
     t: "Card",
     p: {
-      titleI18n: gt("Bots Core & NapCatQQ Loop"),
+      titleI18n: gt("Bots & Official IM Channels"),
       kpiColumns: 4,
       kpi: [
         {
@@ -158,22 +264,22 @@ function buildBotsOverviewCard(
           detailI18n: gt("Isolated SOUL & MEMORY"),
         },
         {
-          labelI18n: gt("NapCatQQ"),
-          value: channelLabel,
-          tone: channelReady ? "success" : "warning",
-          detailI18n: napcatStatus?.webhookAuthMode ?? "onebot-hmac",
+          labelI18n: gt("Official Channels"),
+          value: `${enabledOfficial}/${officialChannels.length}`,
+          tone: enabledOfficial > 0 ? "success" : "info",
+          detailI18n: gt("Zero-ban official APIs"),
+        },
+        {
+          labelI18n: gt("Connected Live"),
+          value: connectedLive,
+          tone: connectedLive > 0 ? "success" : "neutral",
+          detailI18n: gt("Active links & webhooks"),
         },
         {
           labelI18n: gt("Decision Gates"),
           value: pendingGates,
           tone: pendingGates > 0 ? "warning" : "success",
           detailI18n: gt("Pending confirmations"),
-        },
-        {
-          labelI18n: gt("Egress Policy"),
-          value: napcatStatus?.endpointMode ?? "loopback-only",
-          tone: "info",
-          detailI18n: gt("Audited via Egress L1"),
         },
       ],
     },
@@ -195,8 +301,12 @@ export function BotsNapCatPanel({
 
   const [botsState, setBotsState] = useState<BotsCoreStatePayload | null>(null);
   const [threads, setThreads] = useState<ReadonlyArray<BindableThreadItem>>([]);
+  const [channels, setChannels] =
+    useState<ReadonlyArray<BotChannelCatalogItem>>(FALLBACK_CHANNEL_CATALOG);
+  const [selectedChannelId, setSelectedChannelId] = useState<string>("builtin.channel-qq-official");
+  const [selectedOfficialDetail, setSelectedOfficialDetail] =
+    useState<OfficialChannelStatusDetail | null>(null);
   const [napcatStatus, setNapcatStatus] = useState<NapCatStatusPayload | null>(null);
-  const [napcatUnavailable, setNapcatUnavailable] = useState(false);
   const loadSeqRef = useRef(0);
   const [selectedBotId, setSelectedBotId] = useState<string>("default");
   const [busy, setBusy] = useState(false);
@@ -227,16 +337,16 @@ export function BotsNapCatPanel({
   const [copiedWebhook, setCopiedWebhook] = useState(false);
   const [connResult, setConnResult] = useState<ConnectionTestResult | null>(null);
 
-  // Local simulation form
+  // Local NapCatQQ simulation form
   const [simChatType, setSimChatType] = useState<"private" | "group">("private");
   const [simUserId, setSimUserId] = useState("10001");
   const [simGroupId, setSimGroupId] = useState("88888");
   const [simText, setSimText] = useState("/status");
   const [simResult, setSimResult] = useState<SimulationResult | null>(null);
 
-  const loadAll = async (envId: EnvironmentId) => {
+  const loadAll = async (envId: EnvironmentId, targetChannelId = selectedChannelId) => {
     const seq = ++loadSeqRef.current;
-    const [botsRes, threadsRes, napcatRes] = await Promise.all([
+    const [botsRes, threadsRes, channelsRes, napcatRes, detailRes] = await Promise.all([
       runInvoke({
         environmentId: envId,
         input: { pluginId: "builtin.bots-core", method: "getState", payload: {} },
@@ -247,8 +357,18 @@ export function BotsNapCatPanel({
       }),
       runInvoke({
         environmentId: envId,
+        input: { pluginId: "builtin.bots-core", method: "listChannels", payload: {} },
+      }),
+      runInvoke({
+        environmentId: envId,
         input: { pluginId: "community.napcat-qq", method: "status", payload: {} },
       }),
+      isOfficialBotChannelId(targetChannelId)
+        ? runInvoke({
+            environmentId: envId,
+            input: { pluginId: targetChannelId, method: "status", payload: {} },
+          })
+        : Promise.resolve(null),
     ]);
     if (seq !== loadSeqRef.current) return;
 
@@ -268,23 +388,34 @@ export function BotsNapCatPanel({
     } else if (AsyncResult.isFailure(threadsRes)) {
       setThreads([]);
     }
+    if (AsyncResult.isSuccess(channelsRes) && channelsRes.value.result) {
+      const payload = channelsRes.value.result as {
+        readonly channels?: ReadonlyArray<BotChannelCatalogItem>;
+      };
+      if (payload.channels && payload.channels.length > 0) {
+        setChannels(payload.channels);
+      }
+    }
     if (AsyncResult.isSuccess(napcatRes) && napcatRes.value.result) {
-      setNapcatUnavailable(false);
       setNapcatStatus(napcatRes.value.result as NapCatStatusPayload);
     } else if (AsyncResult.isFailure(napcatRes)) {
       setNapcatStatus(null);
-      setNapcatUnavailable(true);
+    }
+    if (detailRes && AsyncResult.isSuccess(detailRes) && detailRes.value.result) {
+      setSelectedOfficialDetail(detailRes.value.result as OfficialChannelStatusDetail);
+    } else if (detailRes) {
+      setSelectedOfficialDetail(null);
     }
   };
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live bots, decision gates, bindable threads, and NapCatQQ status when the Bots & QQ tab opens or stream events update state
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- loads live bots, decision gates, bindable threads, and official/community channel statuses when Bots & Channels opens or stream events update state
   useEffect(() => {
     if (!environmentId) return;
     let cancelled = false;
     const seq = ++loadSeqRef.current;
     const rev = slotState.botsRevision;
     void (async () => {
-      const [botsRes, threadsRes, napcatRes] = await Promise.all([
+      const [botsRes, threadsRes, channelsRes, napcatRes, detailRes] = await Promise.all([
         runInvoke({
           environmentId,
           input: { pluginId: "builtin.bots-core", method: "getState", payload: { rev } },
@@ -295,8 +426,18 @@ export function BotsNapCatPanel({
         }),
         runInvoke({
           environmentId,
+          input: { pluginId: "builtin.bots-core", method: "listChannels", payload: {} },
+        }),
+        runInvoke({
+          environmentId,
           input: { pluginId: "community.napcat-qq", method: "status", payload: {} },
         }),
+        isOfficialBotChannelId(selectedChannelId)
+          ? runInvoke({
+              environmentId,
+              input: { pluginId: selectedChannelId, method: "status", payload: {} },
+            })
+          : Promise.resolve(null),
       ]);
       if (cancelled || seq !== loadSeqRef.current) return;
       if (AsyncResult.isSuccess(botsRes) && botsRes.value.result) {
@@ -315,18 +456,29 @@ export function BotsNapCatPanel({
       } else if (AsyncResult.isFailure(threadsRes)) {
         setThreads([]);
       }
+      if (AsyncResult.isSuccess(channelsRes) && channelsRes.value.result) {
+        const payload = channelsRes.value.result as {
+          readonly channels?: ReadonlyArray<BotChannelCatalogItem>;
+        };
+        if (payload.channels && payload.channels.length > 0) {
+          setChannels(payload.channels);
+        }
+      }
       if (AsyncResult.isSuccess(napcatRes) && napcatRes.value.result) {
-        setNapcatUnavailable(false);
         setNapcatStatus(napcatRes.value.result as NapCatStatusPayload);
       } else if (AsyncResult.isFailure(napcatRes)) {
         setNapcatStatus(null);
-        setNapcatUnavailable(true);
+      }
+      if (detailRes && AsyncResult.isSuccess(detailRes) && detailRes.value.result) {
+        setSelectedOfficialDetail(detailRes.value.result as OfficialChannelStatusDetail);
+      } else if (detailRes) {
+        setSelectedOfficialDetail(null);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [environmentId, runInvoke, slotState.botsRevision]);
+  }, [environmentId, runInvoke, selectedChannelId, slotState.botsRevision]);
 
   const activeBot =
     botsState?.bots.find((b) => b.id === selectedBotId) ?? botsState?.bots[0] ?? null;
@@ -337,6 +489,13 @@ export function BotsNapCatPanel({
         ? `${activeBot.boundProjectId}::${activeBot.boundThreadId}`
         : ""))
     : "";
+
+  const officialChannels = channels.filter((c) => c.official);
+  const napcatCatalogItem =
+    channels.find((c) => c.pluginId === "community.napcat-qq") ??
+    FALLBACK_CHANNEL_CATALOG.find((c) => c.pluginId === "community.napcat-qq")!;
+  const selectedChannelItem =
+    channels.find((c) => c.pluginId === selectedChannelId) ?? officialChannels[0]!;
 
   const draftBaseUrl =
     napcatDraft.oneBotBaseUrl ?? napcatStatus?.oneBotBaseUrl ?? "http://127.0.0.1:3000";
@@ -352,6 +511,33 @@ export function BotsNapCatPanel({
   const webhookDisplayUrl = resolveWebhookDisplayUrl(
     napcatStatus?.webhookRoute ?? "/api/plugins/community.napcat-qq/onebot/event",
   );
+
+  const handleToggleChannelEnabled = async (pluginId: string, nextEnabled: boolean) => {
+    if (!environmentId) return;
+    setBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    const res = await runInvoke({
+      environmentId,
+      input: {
+        pluginId: "builtin.control-plane",
+        method: "setEnabled",
+        payload: {
+          pluginId,
+          enabled: nextEnabled,
+          expectedMtimeMs: configMtimeMs,
+        },
+      },
+    });
+    if (AsyncResult.isSuccess(res)) {
+      setStatusMessage(nextEnabled ? gt("Bot channel enabled.") : gt("Bot channel disabled."));
+      onConfigSaved();
+      await loadAll(environmentId);
+    } else {
+      setErrorMessage(gt("Failed to update channel enabled state."));
+    }
+    setBusy(false);
+  };
 
   const handleCreateBot = async () => {
     if (!environmentId || !newBotId.trim() || !newBotName.trim()) return;
@@ -668,7 +854,7 @@ export function BotsNapCatPanel({
     }
   };
 
-  const overviewCard = buildBotsOverviewCard(botsState, napcatStatus, napcatUnavailable, gt);
+  const overviewCard = buildBotsOverviewCard(botsState, channels, gt);
   const gates = botsState?.decisionGates ?? [];
   const recentActivity = napcatStatus?.recentActivity ?? [];
   const secretBadgeLabel = napcatStatus?.secretConfigured ? gt("Configured") : gt("Not configured");
@@ -680,7 +866,8 @@ export function BotsNapCatPanel({
           <BotIcon className="size-4 text-primary" />
           <span>
             <T>
-              Manage isolated SOUL.md, append-only MEMORY.md, Decision Gates, and loopback NapCatQQ.
+              Connect official zero-ban IM channels, manage SOUL.md and append-only MEMORY.md, and
+              approve Decision Gates remotely.
             </T>
           </span>
         </div>
@@ -711,20 +898,499 @@ export function BotsNapCatPanel({
         </div>
       ) : null}
 
-      {napcatStatus && !napcatStatus.allowlistConfigured ? (
-        <div
-          data-bytedock-napcat-fail-closed="true"
-          className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
-        >
-          <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
-          <span>
-            <T>
-              NapCatQQ webhook is in fail-closed mode: add at least one allowed QQ User ID below
-              before live webhooks are accepted.
-            </T>
+      {/* Official Zero-Ban Bot Channels Selector */}
+      <section
+        data-bytedock-official-channels="true"
+        className="flex flex-col gap-2.5 rounded-lg border border-border bg-card p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <WifiIcon className="size-4 text-success" />
+            <h4 className="text-xs font-semibold text-foreground">
+              <T>Official IM Channels (Zero-Ban, Default Off)</T>
+            </h4>
+          </div>
+          <span className="font-mono text-3xs text-muted-foreground">
+            <T>Click a channel to configure or import</T>
           </span>
         </div>
-      ) : null}
+
+        <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+          {officialChannels.map((ch) => {
+            const isSelected = selectedChannelId === ch.pluginId;
+            return (
+              <div
+                key={ch.pluginId}
+                data-bytedock-channel-card={ch.pluginId}
+                className={`flex flex-col justify-between gap-2 rounded-md border p-2.5 text-xs transition-colors ${
+                  isSelected
+                    ? "border-primary bg-primary/5"
+                    : "border-border bg-background/60 hover:border-primary/50"
+                }`}
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (selectedChannelId !== ch.pluginId) {
+                      setSelectedOfficialDetail(null);
+                      setSelectedChannelId(ch.pluginId);
+                    }
+                  }}
+                  className="flex flex-col items-start gap-1 text-left"
+                >
+                  <div className="flex w-full items-center justify-between gap-1">
+                    <span className="font-medium text-foreground">
+                      {getCatalogChannelLabel(ch.pluginId, gt)}
+                    </span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 font-mono text-3xs ${
+                        ch.enabled ? "bg-success/15 text-success" : "bg-muted text-muted-foreground"
+                      }`}
+                    >
+                      {ch.enabled ? gt("Enabled") : gt("Off")}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 font-mono text-3xs text-muted-foreground">
+                    <span>{ch.zeroPublicIp ? gt("Zero Public IP") : gt("HTTPS Webhook")}</span>
+                    <span>·</span>
+                    <span>{ch.connectionState}</span>
+                  </div>
+                </button>
+                <div className="flex items-center justify-between gap-1 border-t border-border/60 pt-1.5 text-3xs">
+                  <span className="text-muted-foreground">
+                    {ch.secretConfigured ? gt("Secret OK") : gt("No Secret")}
+                  </span>
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="ghost"
+                    disabled={busy || !environmentId}
+                    onClick={() => void handleToggleChannelEnabled(ch.pluginId, !ch.enabled)}
+                  >
+                    <PowerIcon className="size-3" />
+                    {ch.enabled ? <T>Disable</T> : <T>Enable</T>}
+                  </Button>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* Active Selected Channel Guided Setup Panel */}
+      {isOfficialBotChannelId(selectedChannelId) ? (
+        <BotChannelSetupCard
+          key={selectedChannelId}
+          pluginId={selectedChannelId}
+          channel={selectedChannelItem}
+          detail={
+            selectedOfficialDetail?.pluginId === selectedChannelId ? selectedOfficialDetail : null
+          }
+          activeBotId={activeBot?.id}
+          environmentId={environmentId}
+          configMtimeMs={configMtimeMs}
+          busy={busy}
+          onBusyChange={setBusy}
+          onSuccess={(msg) => {
+            setErrorMessage(null);
+            setStatusMessage(msg);
+          }}
+          onError={(msg) => {
+            setStatusMessage(null);
+            setErrorMessage(msg);
+          }}
+          onReload={async () => {
+            if (environmentId) await loadAll(environmentId, selectedChannelId);
+          }}
+          onConfigSaved={onConfigSaved}
+        />
+      ) : (
+        /* NapCatQQ Community Channel Setup (only shown when explicitly selected) */
+        <section
+          data-bytedock-channel-setup="community.napcat-qq"
+          className="flex flex-col gap-3 rounded-lg border border-warning/40 bg-card p-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <MessageSquareIcon className="size-4 text-warning" />
+              <h4 className="text-xs font-semibold text-foreground">
+                <T>NapCatQQ OneBot v11 Channel (Loopback-Only)</T>
+              </h4>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
+                {secretBadgeLabel}
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant={napcatCatalogItem.enabled ? "outline" : "default"}
+                disabled={busy || !environmentId}
+                onClick={() =>
+                  void handleToggleChannelEnabled("community.napcat-qq", !napcatCatalogItem.enabled)
+                }
+              >
+                <PowerIcon className="size-3.5" />
+                {napcatCatalogItem.enabled ? <T>Disable</T> : <T>Enable</T>}
+              </Button>
+            </div>
+          </div>
+
+          {napcatStatus && !napcatStatus.allowlistConfigured ? (
+            <div
+              data-bytedock-napcat-fail-closed="true"
+              className="flex items-start gap-2 rounded-md border border-warning/40 bg-warning/10 px-3 py-2 text-xs text-warning"
+            >
+              <AlertTriangleIcon className="mt-0.5 size-3.5 shrink-0" />
+              <span>
+                <T>
+                  NapCatQQ webhook is in fail-closed mode: add at least one allowed QQ User ID below
+                  before live webhooks are accepted.
+                </T>
+              </span>
+            </div>
+          ) : null}
+
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs">
+            <span className="text-muted-foreground">
+              <T>Webhook URL:</T>
+            </span>
+            <code className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground">
+              {webhookDisplayUrl}
+            </code>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              onClick={() => void handleCopyWebhook()}
+            >
+              <CopyIcon className="size-3.5" />
+              {copiedWebhook ? <T>Copied</T> : <T>Copy</T>}
+            </Button>
+          </div>
+
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-muted-foreground">
+                <T>OneBot v11 Base URL (loopback only)</T>
+              </span>
+              <input
+                type="text"
+                value={draftBaseUrl}
+                onChange={(e) =>
+                  setNapcatDraft((prev) => ({ ...prev, oneBotBaseUrl: e.target.value }))
+                }
+                className="rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-muted-foreground">
+                <T>Webhook Auth Mode</T>
+              </span>
+              <select
+                value={draftAuthMode}
+                onChange={(e) =>
+                  setNapcatDraft((prev) => ({
+                    ...prev,
+                    webhookAuthMode:
+                      e.target.value === "hmac-and-bearer" ? "hmac-and-bearer" : "onebot-hmac",
+                  }))
+                }
+                className="rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground"
+              >
+                <option value="onebot-hmac">{gt("OneBot v11 Raw-Body HMAC (Standard)")}</option>
+                <option value="hmac-and-bearer">{gt("HMAC + Bearer Token (Strict)")}</option>
+              </select>
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-muted-foreground">
+                <T>Allowed QQ User IDs (comma-separated)</T>
+              </span>
+              <input
+                type="text"
+                value={draftAllowedUsers}
+                onChange={(e) =>
+                  setNapcatDraft((prev) => ({ ...prev, allowedUserIds: e.target.value }))
+                }
+                placeholder={gt("e.g. 10001, 20002")}
+                className="rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-xs">
+              <span className="text-muted-foreground">
+                <T>Allowed QQ Group IDs (comma-separated)</T>
+              </span>
+              <input
+                type="text"
+                value={draftAllowedGroups}
+                onChange={(e) =>
+                  setNapcatDraft((prev) => ({ ...prev, allowedGroupIds: e.target.value }))
+                }
+                placeholder={gt("e.g. 88888")}
+                className="rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+              />
+            </label>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex flex-wrap items-center gap-3">
+              <label className="inline-flex items-center gap-1.5">
+                <input
+                  type="checkbox"
+                  checked={draftRequireAt}
+                  onChange={(e) =>
+                    setNapcatDraft((prev) => ({ ...prev, requireAtInGroup: e.target.checked }))
+                  }
+                />
+                <span>
+                  <T>Require @bot in groups</T>
+                </span>
+              </label>
+              <label className="inline-flex items-center gap-1.5">
+                <span className="text-muted-foreground">
+                  <T>Rate limit/min:</T>
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  max={600}
+                  value={draftRateLimit}
+                  onChange={(e) =>
+                    setNapcatDraft((prev) => ({ ...prev, rateLimitPerMin: e.target.value }))
+                  }
+                  className="w-16 rounded-md border border-input bg-background px-2 py-0.5 font-mono text-xs text-foreground"
+                />
+              </label>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="default"
+              disabled={busy}
+              onClick={() => void handleSaveNapCatConfig()}
+            >
+              <T>Save Channel Config</T>
+            </Button>
+          </div>
+
+          {/* Secret token via ServerSecretStore */}
+          <div className="flex flex-col gap-1.5 border-t border-border pt-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <span className="flex items-center gap-1.5 font-medium text-foreground">
+                <KeyRoundIcon className="size-3.5 text-primary" />
+                <T>Webhook &amp; API Token (ServerSecretStore)</T>
+              </span>
+              <span className="font-mono text-3xs text-muted-foreground">
+                {napcatStatus?.tokenSecretRef ?? "bytedock.napcat.webhook_token"}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              <input
+                type="password"
+                aria-label={gt("NapCatQQ Token Secret")}
+                autoComplete="new-password"
+                value={secretInput}
+                onChange={(e) => setSecretInput(e.target.value)}
+                placeholder={gt("Enter OneBot secret token (never saved to plugins.yml)")}
+                className="min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 py-1 text-xs text-foreground"
+              />
+              <Button
+                type="button"
+                size="xs"
+                variant="default"
+                disabled={busy || !secretInput.trim()}
+                onClick={() => void handleSaveSecret()}
+              >
+                <T>Save Secret</T>
+              </Button>
+              {napcatStatus?.secretConfigured ? (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => void handleClearSecret()}
+                >
+                  <Trash2Icon className="size-3.5" />
+                  <T>Clear</T>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          {/* Diagnostics & Local Simulator */}
+          <div className="flex flex-col gap-2 border-t border-border pt-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-medium text-foreground">
+                <T>Connection Probe &amp; Local QQ Simulator</T>
+              </span>
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void handleTestConnection()}
+              >
+                <T>Test Connection</T>
+              </Button>
+            </div>
+            {connResult ? (
+              <div
+                className={`rounded-md border px-2.5 py-1.5 font-mono text-2xs ${
+                  connResult.ok
+                    ? "border-success/30 bg-success/10 text-success"
+                    : "border-error/30 bg-error-surface text-error"
+                }`}
+              >
+                {connResult.ok
+                  ? gt("OK ({status}) {url}", {
+                      status: connResult.status ?? 200,
+                      url: connResult.url,
+                    })
+                  : gt("FAILED: {error} ({url})", {
+                      error: connResult.error ?? gt("unreachable"),
+                      url: connResult.url,
+                    })}
+              </div>
+            ) : null}
+
+            <div className="flex flex-wrap gap-1.5">
+              <select
+                aria-label={gt("Simulation Chat Type")}
+                value={simChatType}
+                onChange={(e) => setSimChatType(e.target.value === "group" ? "group" : "private")}
+                className="rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground"
+              >
+                <option value="private">{gt("Private")}</option>
+                <option value="group">{gt("Group")}</option>
+              </select>
+              <input
+                type="text"
+                aria-label={gt("Simulation User ID")}
+                value={simUserId}
+                onChange={(e) => setSimUserId(e.target.value)}
+                placeholder={gt("QQ User ID")}
+                className="w-24 rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+              />
+              {simChatType === "group" ? (
+                <input
+                  type="text"
+                  aria-label={gt("Simulation Group ID")}
+                  value={simGroupId}
+                  onChange={(e) => setSimGroupId(e.target.value)}
+                  placeholder={gt("Group ID")}
+                  className="w-24 rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
+                />
+              ) : null}
+              <input
+                type="text"
+                aria-label={gt("Simulation Message")}
+                value={simText}
+                onChange={(e) => setSimText(e.target.value)}
+                placeholder={gt("/status or prompt text")}
+                className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground"
+              />
+              <Button
+                type="button"
+                size="xs"
+                variant="outline"
+                disabled={busy || !simText.trim()}
+                onClick={() => void handleSimulateInbound()}
+              >
+                <PlayIcon className="size-3.5" />
+                <T>Simulate</T>
+              </Button>
+            </div>
+            {simResult ? (
+              <pre
+                data-bytedock-sim-result="true"
+                className="max-h-24 overflow-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-3xs whitespace-pre-wrap text-foreground"
+              >
+                {`${simResult.accepted ? "ACCEPTED" : "REJECTED"} (${simResult.reason})${simResult.replyText ? `\n${simResult.replyText}` : ""}`}
+              </pre>
+            ) : null}
+          </div>
+
+          {recentActivity.length > 0 ? (
+            <div className="flex flex-col gap-1 border-t border-border pt-2">
+              <span className="text-2xs font-medium text-muted-foreground">
+                <T>Recent Channel Activity</T>
+              </span>
+              <div className="flex max-h-28 flex-col gap-1 overflow-auto font-mono text-3xs">
+                {recentActivity.slice(0, 10).map((item) => (
+                  <div
+                    key={item.id}
+                    className="flex items-center justify-between gap-2 rounded bg-muted/30 px-2 py-1"
+                  >
+                    <span className="truncate text-foreground">{`[${item.direction}/${item.kind}] ${item.summary}`}</span>
+                    <span className={item.ok ? "text-success" : "text-warning"}>
+                      {item.ok ? gt("OK") : gt("DENY")}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
+        </section>
+      )}
+
+      {/* Separated Community / Optional Section (Default Off + Risk Notice) */}
+      <section
+        data-bytedock-community-channels="true"
+        className="flex flex-col gap-2 rounded-lg border border-warning/40 bg-warning/5 p-3"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <AlertTriangleIcon className="size-4 text-warning" />
+            <h4 className="text-xs font-semibold text-foreground">
+              <T>Community / Optional Channels (Default Off)</T>
+            </h4>
+          </div>
+          <span className="rounded bg-warning/15 px-1.5 py-0.5 font-mono text-3xs text-warning">
+            {napcatCatalogItem.enabled ? gt("Enabled") : gt("Disabled by default")}
+          </span>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warning/30 bg-background/80 p-2.5 text-xs">
+          <div className="flex min-w-0 flex-1 flex-col gap-1">
+            <span className="font-medium text-foreground">
+              <T>NapCatQQ OneBot v11 (Community Plugin)</T>
+            </span>
+            <p className="text-2xs text-muted-foreground">
+              <T>
+                Unofficial OneBot v11 protocol carries QQ account risk-control or ban exposure. It
+                stays disabled by default and is kept only as an opt-in community plugin; prefer QQ
+                Official Bot or other official channels above.
+              </T>
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              size="xs"
+              variant={selectedChannelId === "community.napcat-qq" ? "default" : "outline"}
+              onClick={() => {
+                setSelectedOfficialDetail(null);
+                setSelectedChannelId("community.napcat-qq");
+              }}
+            >
+              <T>Configure NapCatQQ</T>
+            </Button>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              disabled={busy || !environmentId}
+              onClick={() =>
+                void handleToggleChannelEnabled("community.napcat-qq", !napcatCatalogItem.enabled)
+              }
+            >
+              <PowerIcon className="size-3.5" />
+              {napcatCatalogItem.enabled ? <T>Disable</T> : <T>Enable</T>}
+            </Button>
+          </div>
+        </div>
+      </section>
 
       {/* Bot profile, SOUL.md, MEMORY.md, Thread binding */}
       <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3">
@@ -769,7 +1435,7 @@ export function BotsNapCatPanel({
                 value={newBotId}
                 onChange={(e) => setNewBotId(e.target.value)}
                 placeholder={gt("bot-id")}
-                className="w-28 rounded-md border border-input bg-background px-2 py-1 text-xs font-mono text-foreground"
+                className="w-28 rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
               />
               <input
                 type="text"
@@ -1016,297 +1682,6 @@ export function BotsNapCatPanel({
             ))}
           </div>
         )}
-      </section>
-
-      {/* NapCatQQ Channel Config, Secret Store, Diagnostics & Simulator */}
-      <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-3">
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2">
-            <MessageSquareIcon className="size-4 text-primary" />
-            <h4 className="text-xs font-semibold text-foreground">
-              <T>NapCatQQ OneBot v11 Channel (Loopback-Only)</T>
-            </h4>
-          </div>
-          <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-3xs text-muted-foreground">
-            {secretBadgeLabel}
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted/30 px-2.5 py-1.5 text-xs">
-          <span className="text-muted-foreground">
-            <T>Webhook URL:</T>
-          </span>
-          <code className="min-w-0 flex-1 truncate font-mono text-2xs text-foreground">
-            {webhookDisplayUrl}
-          </code>
-          <Button type="button" size="xs" variant="ghost" onClick={() => void handleCopyWebhook()}>
-            <CopyIcon className="size-3.5" />
-            {copiedWebhook ? <T>Copied</T> : <T>Copy</T>}
-          </Button>
-        </div>
-
-        <div className="grid gap-2 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-xs">
-            <span className="text-muted-foreground">
-              <T>OneBot v11 Base URL (loopback only)</T>
-            </span>
-            <input
-              type="text"
-              value={draftBaseUrl}
-              onChange={(e) =>
-                setNapcatDraft((prev) => ({ ...prev, oneBotBaseUrl: e.target.value }))
-              }
-              className="rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs">
-            <span className="text-muted-foreground">
-              <T>Webhook Auth Mode</T>
-            </span>
-            <select
-              value={draftAuthMode}
-              onChange={(e) =>
-                setNapcatDraft((prev) => ({
-                  ...prev,
-                  webhookAuthMode:
-                    e.target.value === "hmac-and-bearer" ? "hmac-and-bearer" : "onebot-hmac",
-                }))
-              }
-              className="rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground"
-            >
-              <option value="onebot-hmac">{gt("OneBot v11 Raw-Body HMAC (Standard)")}</option>
-              <option value="hmac-and-bearer">{gt("HMAC + Bearer Token (Strict)")}</option>
-            </select>
-          </label>
-          <label className="flex flex-col gap-1 text-xs">
-            <span className="text-muted-foreground">
-              <T>Allowed QQ User IDs (comma-separated)</T>
-            </span>
-            <input
-              type="text"
-              value={draftAllowedUsers}
-              onChange={(e) =>
-                setNapcatDraft((prev) => ({ ...prev, allowedUserIds: e.target.value }))
-              }
-              placeholder={gt("e.g. 10001, 20002")}
-              className="rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
-            />
-          </label>
-          <label className="flex flex-col gap-1 text-xs">
-            <span className="text-muted-foreground">
-              <T>Allowed QQ Group IDs (comma-separated)</T>
-            </span>
-            <input
-              type="text"
-              value={draftAllowedGroups}
-              onChange={(e) =>
-                setNapcatDraft((prev) => ({ ...prev, allowedGroupIds: e.target.value }))
-              }
-              placeholder={gt("e.g. 88888")}
-              className="rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
-            />
-          </label>
-        </div>
-
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-1.5">
-              <input
-                type="checkbox"
-                checked={draftRequireAt}
-                onChange={(e) =>
-                  setNapcatDraft((prev) => ({ ...prev, requireAtInGroup: e.target.checked }))
-                }
-              />
-              <span>
-                <T>Require @bot in groups</T>
-              </span>
-            </label>
-            <label className="inline-flex items-center gap-1.5">
-              <span className="text-muted-foreground">
-                <T>Rate limit/min:</T>
-              </span>
-              <input
-                type="number"
-                min={1}
-                max={600}
-                value={draftRateLimit}
-                onChange={(e) =>
-                  setNapcatDraft((prev) => ({ ...prev, rateLimitPerMin: e.target.value }))
-                }
-                className="w-16 rounded-md border border-input bg-background px-2 py-0.5 font-mono text-xs text-foreground"
-              />
-            </label>
-          </div>
-          <Button
-            type="button"
-            size="xs"
-            variant="default"
-            disabled={busy}
-            onClick={() => void handleSaveNapCatConfig()}
-          >
-            <T>Save Channel Config</T>
-          </Button>
-        </div>
-
-        {/* Secret token via ServerSecretStore */}
-        <div className="flex flex-col gap-1.5 border-t border-border pt-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="flex items-center gap-1.5 font-medium text-foreground">
-              <KeyRoundIcon className="size-3.5 text-primary" />
-              <T>Webhook &amp; API Token (ServerSecretStore)</T>
-            </span>
-            <span className="font-mono text-3xs text-muted-foreground">
-              {napcatStatus?.tokenSecretRef ?? "bytedock.napcat.webhook_token"}
-            </span>
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            <input
-              type="password"
-              aria-label={gt("NapCatQQ Token Secret")}
-              autoComplete="new-password"
-              value={secretInput}
-              onChange={(e) => setSecretInput(e.target.value)}
-              placeholder={gt("Enter OneBot secret token (never saved to plugins.yml)")}
-              className="min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 py-1 text-xs text-foreground"
-            />
-            <Button
-              type="button"
-              size="xs"
-              variant="default"
-              disabled={busy || !secretInput.trim()}
-              onClick={() => void handleSaveSecret()}
-            >
-              <T>Save Secret</T>
-            </Button>
-            {napcatStatus?.secretConfigured ? (
-              <Button
-                type="button"
-                size="xs"
-                variant="outline"
-                disabled={busy}
-                onClick={() => void handleClearSecret()}
-              >
-                <Trash2Icon className="size-3.5" />
-                <T>Clear</T>
-              </Button>
-            ) : null}
-          </div>
-        </div>
-
-        {/* Diagnostics & Local Simulator */}
-        <div className="flex flex-col gap-2 border-t border-border pt-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-medium text-foreground">
-              <T>Connection Probe &amp; Local QQ Simulator</T>
-            </span>
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void handleTestConnection()}
-            >
-              <T>Test Connection</T>
-            </Button>
-          </div>
-          {connResult ? (
-            <div
-              className={`rounded-md border px-2.5 py-1.5 font-mono text-2xs ${
-                connResult.ok
-                  ? "border-success/30 bg-success/10 text-success"
-                  : "border-error/30 bg-error-surface text-error"
-              }`}
-            >
-              {connResult.ok
-                ? gt("OK ({status}) {url}", {
-                    status: connResult.status ?? 200,
-                    url: connResult.url,
-                  })
-                : gt("FAILED: {error} ({url})", {
-                    error: connResult.error ?? gt("unreachable"),
-                    url: connResult.url,
-                  })}
-            </div>
-          ) : null}
-
-          <div className="flex flex-wrap gap-1.5">
-            <select
-              aria-label={gt("Simulation Chat Type")}
-              value={simChatType}
-              onChange={(e) => setSimChatType(e.target.value === "group" ? "group" : "private")}
-              className="rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground"
-            >
-              <option value="private">{gt("Private")}</option>
-              <option value="group">{gt("Group")}</option>
-            </select>
-            <input
-              type="text"
-              aria-label={gt("Simulation User ID")}
-              value={simUserId}
-              onChange={(e) => setSimUserId(e.target.value)}
-              placeholder={gt("QQ User ID")}
-              className="w-24 rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
-            />
-            {simChatType === "group" ? (
-              <input
-                type="text"
-                aria-label={gt("Simulation Group ID")}
-                value={simGroupId}
-                onChange={(e) => setSimGroupId(e.target.value)}
-                placeholder={gt("Group ID")}
-                className="w-24 rounded-md border border-input bg-background px-2 py-1 font-mono text-xs text-foreground"
-              />
-            ) : null}
-            <input
-              type="text"
-              aria-label={gt("Simulation Message")}
-              value={simText}
-              onChange={(e) => setSimText(e.target.value)}
-              placeholder={gt("/status or prompt text")}
-              className="min-w-0 flex-1 rounded-md border border-input bg-background px-2 py-1 text-xs text-foreground"
-            />
-            <Button
-              type="button"
-              size="xs"
-              variant="outline"
-              disabled={busy || !simText.trim()}
-              onClick={() => void handleSimulateInbound()}
-            >
-              <PlayIcon className="size-3.5" />
-              <T>Simulate</T>
-            </Button>
-          </div>
-          {simResult ? (
-            <pre
-              data-bytedock-sim-result="true"
-              className="max-h-24 overflow-auto rounded-md border border-border bg-muted/30 p-2 font-mono text-3xs whitespace-pre-wrap text-foreground"
-            >
-              {`${simResult.accepted ? "ACCEPTED" : "REJECTED"} (${simResult.reason})${simResult.replyText ? `\n${simResult.replyText}` : ""}`}
-            </pre>
-          ) : null}
-        </div>
-
-        {recentActivity.length > 0 ? (
-          <div className="flex flex-col gap-1 border-t border-border pt-2">
-            <span className="text-2xs font-medium text-muted-foreground">
-              <T>Recent Channel Activity</T>
-            </span>
-            <div className="flex max-h-28 flex-col gap-1 overflow-auto font-mono text-3xs">
-              {recentActivity.slice(0, 10).map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between gap-2 rounded bg-muted/30 px-2 py-1"
-                >
-                  <span className="truncate text-foreground">{`[${item.direction}/${item.kind}] ${item.summary}`}</span>
-                  <span className={item.ok ? "text-success" : "text-warning"}>
-                    {item.ok ? gt("OK") : gt("DENY")}
-                  </span>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
       </section>
     </div>
   );

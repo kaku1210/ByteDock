@@ -195,7 +195,7 @@ export function PluginSettingsSidebarGroup({
           >
             <BotIcon className="size-4 shrink-0 text-(--sidebar-icon-color)" />
             <span className={cn("truncate", !compactSearchOpen && "max-md:sr-only")}>
-              <T>Bots &amp; QQ</T>
+              <T>Bots &amp; Channels</T>
             </span>
             {pendingDecisionGateCount > 0 ? (
               <span className="ml-auto rounded-full bg-warning/20 px-1.5 py-0.5 font-mono text-3xs font-medium text-warning">
@@ -319,7 +319,7 @@ export function PluginStatusBarStrip({ threadId }: { readonly threadId: string }
           >
             <BotIcon className="size-3 text-primary" />
             <span>
-              <T>Bots &amp; QQ</T>
+              <T>Bots &amp; Channels</T>
             </span>
             {pendingDecisionGateCount > 0 ? (
               <span

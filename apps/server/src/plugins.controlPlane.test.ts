@@ -217,19 +217,27 @@ describe("ByteDock AI Control Plane (OpenSpec bytedock-ai-control-plane)", () =>
         );
         expect(Exit.isFailure(secretExit)).toBe(true);
 
-        // 6. CAS stale mtime protects manual disk edits.
+        // 6. Bot channel MCP config patches are fail-closed (require human approval); CAS stale mtime protects manual disk edits.
         NodeFS.writeFileSync(
           env.pluginConfigPath,
           "schemaVersion: 1\nplugins:\n  community.napcat-qq:\n    enabled: true\n    config:\n      rateLimitPerMin: 90\n",
           "utf8",
         );
         yield* cp.reloadFromDisk({ reason: "restore-valid" });
+        const mcpChannelPatch = yield* cp.patchPluginConfig({
+          pluginId: "community.napcat-qq",
+          patch: { rateLimitPerMin: 75 },
+          actor: mainActor,
+        });
+        expect(mcpChannelPatch.status).toBe("approval_required");
+
+        const hostActor = { kind: "host-client" as const, actorId: "test-host" };
         const staleExit = yield* Effect.exit(
           cp.patchPluginConfig({
             pluginId: "community.napcat-qq",
             patch: { rateLimitPerMin: 75 },
             expectedMtimeMs: 1,
-            actor: mainActor,
+            actor: hostActor,
           }),
         );
         expect(Exit.isFailure(staleExit)).toBe(true);
@@ -599,13 +607,13 @@ describe("ByteDock AI Control Plane (OpenSpec bytedock-ai-control-plane)", () =>
           expect(searched?.map((t) => t.name)).toContain("bytedock_config_read");
           expect(searched?.map((t) => t.name)).toContain("bytedock_plugin_set_enabled");
 
-          // Read config as main thread.
+          // Read config as main thread (5 core builtins + 5 official zero-ban bot channels = 10).
           const readRes = yield* callAs(mainScope, "bytedock_config_read", {});
           expect(readRes.isError).toBeFalsy();
           const readContent = readRes.structuredContent as
             | { readonly plugins: ReadonlyArray<{ readonly id: string }> }
             | undefined;
-          expect(readContent?.plugins.length).toBe(5);
+          expect(readContent?.plugins.length).toBe(10);
 
           // Read-only client cannot toggle plugins.
           const roToggle = yield* callAs(readOnlyClientScope, "bytedock_plugin_set_enabled", {

@@ -6,6 +6,21 @@ import * as Schema from "effect/Schema";
 import type { ByteDockPluginManifest } from "@bytedock/plugin-sdk/manifest";
 import { DEFAULT_DENIED_DOMAINS, type EgressPolicy } from "./egressGuard.ts";
 
+export const BOT_CHANNEL_PLUGIN_IDS = [
+  "community.napcat-qq",
+  "builtin.channel-qq-official",
+  "builtin.channel-feishu",
+  "builtin.channel-dingtalk",
+  "builtin.channel-telegram",
+  "builtin.channel-wecom",
+] as const;
+
+const BOT_CHANNEL_PLUGIN_ID_SET: ReadonlySet<string> = new Set(BOT_CHANNEL_PLUGIN_IDS);
+
+export function isBotChannelPluginId(pluginId: string): boolean {
+  return BOT_CHANNEL_PLUGIN_ID_SET.has(pluginId);
+}
+
 export const EgressGuardConfigSchema = Schema.Struct({
   mode: Schema.Literals(["strict", "audit-only"]),
   allowedHosts: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
@@ -51,6 +66,71 @@ export const NapcatQqConfigSchema = Schema.Struct({
 });
 export type NapcatQqConfig = typeof NapcatQqConfigSchema.Type;
 
+export const QqOfficialConfigSchema = Schema.Struct({
+  appId: Schema.String,
+  sandbox: Schema.Boolean,
+  transportMode: Schema.Literals(["websocket", "webhook"]),
+  autoConnect: Schema.Boolean,
+  webhookRoute: Schema.String.check(Schema.isMinLength(1)),
+  rateLimitPerMin: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })),
+  clientSecretRef: Schema.String.check(Schema.isMinLength(1)),
+  allowedUserIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  allowedGroupIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  requireAtInGroup: Schema.Boolean,
+});
+export type QqOfficialConfig = typeof QqOfficialConfigSchema.Type;
+
+export const FeishuConfigSchema = Schema.Struct({
+  domain: Schema.Literals(["feishu", "lark"]),
+  appId: Schema.String,
+  transportMode: Schema.Literals(["websocket", "webhook"]),
+  autoConnect: Schema.Boolean,
+  webhookRoute: Schema.String.check(Schema.isMinLength(1)),
+  rateLimitPerMin: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })),
+  appSecretRef: Schema.String.check(Schema.isMinLength(1)),
+  verificationTokenRef: Schema.String.check(Schema.isMinLength(1)),
+  encryptKeyRef: Schema.String.check(Schema.isMinLength(1)),
+  allowedUserIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  allowedGroupIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  requireAtInGroup: Schema.Boolean,
+});
+export type FeishuConfig = typeof FeishuConfigSchema.Type;
+
+export const DingTalkConfigSchema = Schema.Struct({
+  clientId: Schema.String,
+  robotCode: Schema.String,
+  autoConnect: Schema.Boolean,
+  clientSecretRef: Schema.String.check(Schema.isMinLength(1)),
+  allowedUserIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  allowedGroupIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  requireAtInGroup: Schema.Boolean,
+});
+export type DingTalkConfig = typeof DingTalkConfigSchema.Type;
+
+export const TelegramConfigSchema = Schema.Struct({
+  apiBaseUrl: Schema.Literal("https://api.telegram.org"),
+  pollingIntervalSec: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 30 })),
+  autoConnect: Schema.Boolean,
+  botTokenRef: Schema.String.check(Schema.isMinLength(1)),
+  allowedUserIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  allowedGroupIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+  requireAtInGroup: Schema.Boolean,
+});
+export type TelegramConfig = typeof TelegramConfigSchema.Type;
+
+export const WeComConfigSchema = Schema.Struct({
+  corpId: Schema.String,
+  agentId: Schema.String,
+  apiBaseUrl: Schema.Literal("https://qyapi.weixin.qq.com"),
+  webhookRoute: Schema.String.check(Schema.isMinLength(1)),
+  rateLimitPerMin: Schema.Int.check(Schema.isBetween({ minimum: 1, maximum: 600 })),
+  corpSecretRef: Schema.String.check(Schema.isMinLength(1)),
+  callbackTokenRef: Schema.String.check(Schema.isMinLength(1)),
+  encodingAesKeyRef: Schema.String.check(Schema.isMinLength(1)),
+  allowedUserIds: Schema.Array(Schema.String.check(Schema.isMinLength(1))),
+});
+export type WeComConfig = typeof WeComConfigSchema.Type;
+
 export const LegacyImporterConfigSchema = Schema.Struct({
   deferLockedStateDb: Schema.Boolean,
 });
@@ -94,13 +174,68 @@ export const DEFAULT_BUILTIN_PLUGIN_CONFIGS: Readonly<
     allowedGroupIds: [],
     requireAtInGroup: true,
   } satisfies NapcatQqConfig,
+  "builtin.channel-qq-official": {
+    appId: "",
+    sandbox: false,
+    transportMode: "websocket",
+    autoConnect: true,
+    webhookRoute: "/api/plugins/builtin.channel-qq-official/webhook",
+    rateLimitPerMin: 60,
+    clientSecretRef: "bytedock.qq_official.client_secret",
+    allowedUserIds: [],
+    allowedGroupIds: [],
+    requireAtInGroup: true,
+  } satisfies QqOfficialConfig,
+  "builtin.channel-feishu": {
+    domain: "feishu",
+    appId: "",
+    transportMode: "websocket",
+    autoConnect: true,
+    webhookRoute: "/api/plugins/builtin.channel-feishu/webhook",
+    rateLimitPerMin: 60,
+    appSecretRef: "bytedock.feishu.app_secret",
+    verificationTokenRef: "bytedock.feishu.verification_token",
+    encryptKeyRef: "bytedock.feishu.encrypt_key",
+    allowedUserIds: [],
+    allowedGroupIds: [],
+    requireAtInGroup: true,
+  } satisfies FeishuConfig,
+  "builtin.channel-dingtalk": {
+    clientId: "",
+    robotCode: "",
+    autoConnect: true,
+    clientSecretRef: "bytedock.dingtalk.client_secret",
+    allowedUserIds: [],
+    allowedGroupIds: [],
+    requireAtInGroup: true,
+  } satisfies DingTalkConfig,
+  "builtin.channel-telegram": {
+    apiBaseUrl: "https://api.telegram.org",
+    pollingIntervalSec: 2,
+    autoConnect: true,
+    botTokenRef: "bytedock.telegram.bot_token",
+    allowedUserIds: [],
+    allowedGroupIds: [],
+    requireAtInGroup: true,
+  } satisfies TelegramConfig,
+  "builtin.channel-wecom": {
+    corpId: "",
+    agentId: "",
+    apiBaseUrl: "https://qyapi.weixin.qq.com",
+    webhookRoute: "/api/plugins/builtin.channel-wecom/webhook",
+    rateLimitPerMin: 60,
+    corpSecretRef: "bytedock.wecom.corp_secret",
+    callbackTokenRef: "bytedock.wecom.callback_token",
+    encodingAesKeyRef: "bytedock.wecom.encoding_aes_key",
+    allowedUserIds: [],
+  } satisfies WeComConfig,
   "builtin.legacy-importer": {
     deferLockedStateDb: true,
   } satisfies LegacyImporterConfig,
 };
 
 const SENSITIVE_KEY_PATTERN =
-  /(^|[_-])(token|api[_-]?key|password|passwd|secret|private[_-]?key|access[_-]?key|client[_-]?secret|auth[_-]?header|bearer)($|[_-])/i;
+  /(^|[_-])(token|api[_-]?key|aes[_-]?key|encrypt[_-]?key|password|passwd|secret|private[_-]?key|access[_-]?key|client[_-]?secret|app[_-]?secret|corp[_-]?secret|auth[_-]?header|bearer)($|[_-])/i;
 
 const ALLOWED_NON_SECRET_KEYS = new Set([
   "secretref",
@@ -117,20 +252,28 @@ const PLAINTEXT_SECRET_VALUE_PATTERNS: ReadonlyArray<RegExp> = [
   /^gh[pousr]_[A-Za-z0-9_]{12,}$/,
   /^xox[baprs]-[A-Za-z0-9-]{10,}$/,
   /^AIza[0-9A-Za-z_-]{20,}$/,
+  /^\d{5,20}:[A-Za-z0-9_-]{20,}$/,
   /-----BEGIN (?:[A-Z ]+ )?PRIVATE KEY-----/,
 ];
 
+const SAFE_SECRET_REF_VALUE_RE =
+  /^(?:bytedock\.[a-z0-9_]+\.[A-Za-z0-9_-]{1,128}|secret-ref:[A-Za-z0-9._:-]+|\$secret:[A-Za-z0-9._:-]+|\[REDACTED\])$/;
+
 function isSafeSecretReferenceString(value: string): boolean {
   const trimmed = value.trim();
-  return (
-    trimmed.length === 0 ||
-    trimmed.startsWith("secret-ref:") ||
-    trimmed.startsWith("$secret:") ||
-    trimmed === "[REDACTED]"
-  );
+  return trimmed.length === 0 || SAFE_SECRET_REF_VALUE_RE.test(trimmed);
 }
 
-/** Rejects plaintext credential keys or token-like values in YAML/MCP config payloads without echoing them. */
+function splitCamelCaseKey(key: string): string {
+  return key.replace(/([a-z0-9])([A-Z])/g, "$1_$2");
+}
+
+function isSecretRefKey(key: string): boolean {
+  const lower = key.toLowerCase();
+  return lower.endsWith("secretref") || lower.endsWith("tokenref") || lower.endsWith("keyref");
+}
+
+/** Rejects plaintext credential keys (including camelCase) or token-like values in YAML/MCP config payloads without echoing them. */
 export function findPlaintextSecretViolation(value: unknown, path = "config"): string | undefined {
   if (typeof value === "string") {
     if (!isSafeSecretReferenceString(value)) {
@@ -153,13 +296,16 @@ export function findPlaintextSecretViolation(value: unknown, path = "config"): s
     for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
       const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, "");
       const childPath = `${path}.${key}`;
-      if (
-        SENSITIVE_KEY_PATTERN.test(key) &&
-        !ALLOWED_NON_SECRET_KEYS.has(normalizedKey) &&
-        !key.toLowerCase().endsWith("secretref")
-      ) {
+      if (isSecretRefKey(key)) {
+        if (typeof entry !== "string" || !isSafeSecretReferenceString(entry)) {
+          return `Secret reference field "${childPath}" must contain a valid secret reference (not an inline plaintext secret).`;
+        }
+        continue;
+      }
+      const wordKey = splitCamelCaseKey(key);
+      if (SENSITIVE_KEY_PATTERN.test(wordKey) && !ALLOWED_NON_SECRET_KEYS.has(normalizedKey)) {
         if (typeof entry === "string" && !isSafeSecretReferenceString(entry)) {
-          return `Plaintext credential field "${childPath}" is forbidden in plugins.yml. Use a secretRef via request_secret.`;
+          return `Plaintext credential field "${childPath}" is forbidden in plugins.yml. Use a secretRef via ServerSecretStore.`;
         }
         if (entry !== undefined && entry !== null && typeof entry !== "string") {
           return `Sensitive credential field "${childPath}" cannot store inline structured values in plugins.yml.`;
@@ -186,6 +332,11 @@ const decodeEgressGuardConfig = Schema.decodeUnknownSync(EgressGuardConfigSchema
 const decodeTokenOptimizerConfig = Schema.decodeUnknownSync(TokenOptimizerConfigSchema);
 const decodeBotsCoreConfig = Schema.decodeUnknownSync(BotsCoreConfigSchema);
 const decodeNapcatQqConfig = Schema.decodeUnknownSync(NapcatQqConfigSchema);
+const decodeQqOfficialConfig = Schema.decodeUnknownSync(QqOfficialConfigSchema);
+const decodeFeishuConfig = Schema.decodeUnknownSync(FeishuConfigSchema);
+const decodeDingTalkConfig = Schema.decodeUnknownSync(DingTalkConfigSchema);
+const decodeTelegramConfig = Schema.decodeUnknownSync(TelegramConfigSchema);
+const decodeWeComConfig = Schema.decodeUnknownSync(WeComConfigSchema);
 const decodeLegacyImporterConfig = Schema.decodeUnknownSync(LegacyImporterConfigSchema);
 
 const BUILTIN_SCHEMA_VALIDATORS: Readonly<
@@ -196,6 +347,12 @@ const BUILTIN_SCHEMA_VALIDATORS: Readonly<
     decodeTokenOptimizerConfig(v) as Readonly<Record<string, unknown>>,
   "builtin.bots-core": (v) => decodeBotsCoreConfig(v) as Readonly<Record<string, unknown>>,
   "community.napcat-qq": (v) => decodeNapcatQqConfig(v) as Readonly<Record<string, unknown>>,
+  "builtin.channel-qq-official": (v) =>
+    decodeQqOfficialConfig(v) as Readonly<Record<string, unknown>>,
+  "builtin.channel-feishu": (v) => decodeFeishuConfig(v) as Readonly<Record<string, unknown>>,
+  "builtin.channel-dingtalk": (v) => decodeDingTalkConfig(v) as Readonly<Record<string, unknown>>,
+  "builtin.channel-telegram": (v) => decodeTelegramConfig(v) as Readonly<Record<string, unknown>>,
+  "builtin.channel-wecom": (v) => decodeWeComConfig(v) as Readonly<Record<string, unknown>>,
   "builtin.legacy-importer": (v) =>
     decodeLegacyImporterConfig(v) as Readonly<Record<string, unknown>>,
 };
@@ -205,6 +362,19 @@ function normalizeHostList(items: ReadonlyArray<string>): ReadonlyArray<string> 
   const out: Array<string> = [];
   for (const item of items) {
     const clean = item.trim().toLowerCase();
+    if (clean && !seen.has(clean)) {
+      seen.add(clean);
+      out.push(clean);
+    }
+  }
+  return out;
+}
+
+function normalizeIdList(items: ReadonlyArray<string>): ReadonlyArray<string> {
+  const seen = new Set<string>();
+  const out: Array<string> = [];
+  for (const item of items) {
+    const clean = item.trim();
     if (clean && !seen.has(clean)) {
       seen.add(clean);
       out.push(clean);
@@ -227,6 +397,293 @@ export function buildEffectiveEgressPolicy(
     deniedDomains: normalizeHostList([...DEFAULT_DENIED_DOMAINS, ...parsed.deniedDomains]),
     allowUdp: parsed.allowUdp,
   };
+}
+
+function validateChannelWebhookRoute(pluginId: string, routeRaw: string): string | undefined {
+  const route = routeRaw.trim();
+  const prefix = `/api/plugins/${pluginId}/`;
+  if (
+    !route.startsWith(prefix) ||
+    route.length <= prefix.length ||
+    route.length > prefix.length + 128 ||
+    !/^\/api\/plugins\/[a-z0-9.-]+\/[A-Za-z0-9._/-]{1,128}$/.test(route) ||
+    route.includes("..") ||
+    route.includes("//") ||
+    route.endsWith("/") ||
+    route === `${prefix}health`
+  ) {
+    return `Invalid config for "${pluginId}": webhookRoute must stay under "${prefix}<path>" without traversal or /health collision.`;
+  }
+  return undefined;
+}
+
+function validateNamespacedSecretRef(
+  pluginId: string,
+  field: string,
+  namespace: string,
+  refRaw: string,
+): string | undefined {
+  const ref = refRaw.trim();
+  const prefix = `${namespace}.`;
+  if (!ref.startsWith(prefix)) {
+    return `Invalid config for "${pluginId}": ${field} must match "${namespace}.<key>" with [A-Za-z0-9_-] key characters.`;
+  }
+  const key = ref.slice(prefix.length);
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(key)) {
+    return `Invalid config for "${pluginId}": ${field} must match "${namespace}.<key>" with [A-Za-z0-9_-] key characters.`;
+  }
+  return undefined;
+}
+
+function validateIdsWithRegex(
+  pluginId: string,
+  field: string,
+  ids: ReadonlyArray<string>,
+  pattern: RegExp,
+  label: string,
+): string | undefined {
+  for (const id of ids) {
+    if (!pattern.test(id.trim())) {
+      return `Invalid config for "${pluginId}": ${field} entry "${id}" must be a valid ${label}.`;
+    }
+  }
+  return undefined;
+}
+
+const QQ_NUMERIC_ID_RE = /^[1-9]\d{0,15}$/;
+const QQ_APP_ID_RE = /^[1-9]\d{4,20}$/;
+const OPEN_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+const FEISHU_APP_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
+const DINGTALK_ID_RE = /^[A-Za-z0-9._-]{4,128}$/;
+const DINGTALK_USER_ID_RE = /^[A-Za-z0-9$:._=-]{1,160}$/;
+const DINGTALK_GROUP_ID_RE = /^[A-Za-z0-9+/=._:-]{1,160}$/;
+const TELEGRAM_USER_ID_RE = /^[1-9]\d{0,19}$/;
+const TELEGRAM_GROUP_ID_RE = /^-?[1-9]\d{0,19}$/;
+const WECOM_CORP_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
+const WECOM_AGENT_ID_RE = /^[1-9]\d{0,15}$/;
+const WECOM_USER_ID_RE = /^[A-Za-z0-9._@-]{1,128}$/;
+const STRICT_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
+
+function validateNapcatQqSemantics(cfg: NapcatQqConfig): string | undefined {
+  let parsedUrl: URL;
+  try {
+    parsedUrl = new URL(cfg.oneBotBaseUrl.trim());
+  } catch {
+    return 'Invalid config for "community.napcat-qq": oneBotBaseUrl must be a valid http(s) URL.';
+  }
+  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+    return 'Invalid config for "community.napcat-qq": oneBotBaseUrl protocol must be http or https.';
+  }
+  if (parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.hash) {
+    return 'Invalid config for "community.napcat-qq": oneBotBaseUrl must not contain credentials, query parameters, or fragments.';
+  }
+  const normalizedHost = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (cfg.endpointMode === "loopback-only" && !STRICT_LOOPBACK_HOSTS.has(normalizedHost)) {
+    return `Invalid config for "community.napcat-qq": oneBotBaseUrl host "${normalizedHost}" is forbidden in loopback-only mode (allowed: 127.0.0.1, localhost, ::1).`;
+  }
+  if (cfg.endpointMode === "loopback-only") {
+    for (const allowedHost of cfg.allowedHosts) {
+      const cleanHost = allowedHost
+        .trim()
+        .toLowerCase()
+        .replace(/^\[|\]$/g, "");
+      if (!STRICT_LOOPBACK_HOSTS.has(cleanHost)) {
+        return `Invalid config for "community.napcat-qq": allowedHosts entry "${allowedHost}" is forbidden in loopback-only mode.`;
+      }
+    }
+  }
+  return (
+    validateChannelWebhookRoute("community.napcat-qq", cfg.webhookRoute) ??
+    validateNamespacedSecretRef(
+      "community.napcat-qq",
+      "tokenSecretRef",
+      "bytedock.napcat",
+      cfg.tokenSecretRef,
+    ) ??
+    validateIdsWithRegex(
+      "community.napcat-qq",
+      "allowedUserIds",
+      cfg.allowedUserIds,
+      QQ_NUMERIC_ID_RE,
+      "positive numeric QQ ID",
+    ) ??
+    validateIdsWithRegex(
+      "community.napcat-qq",
+      "allowedGroupIds",
+      cfg.allowedGroupIds,
+      QQ_NUMERIC_ID_RE,
+      "positive numeric QQ group ID",
+    )
+  );
+}
+
+function validateQqOfficialSemantics(cfg: QqOfficialConfig): string | undefined {
+  const appId = cfg.appId.trim();
+  if (appId.length > 0 && !QQ_APP_ID_RE.test(appId)) {
+    return 'Invalid config for "builtin.channel-qq-official": appId must be empty or a numeric QQ Bot AppID.';
+  }
+  return (
+    validateChannelWebhookRoute("builtin.channel-qq-official", cfg.webhookRoute) ??
+    validateNamespacedSecretRef(
+      "builtin.channel-qq-official",
+      "clientSecretRef",
+      "bytedock.qq_official",
+      cfg.clientSecretRef,
+    ) ??
+    validateIdsWithRegex(
+      "builtin.channel-qq-official",
+      "allowedUserIds",
+      cfg.allowedUserIds,
+      OPEN_ID_RE,
+      "QQ OpenID",
+    ) ??
+    validateIdsWithRegex(
+      "builtin.channel-qq-official",
+      "allowedGroupIds",
+      cfg.allowedGroupIds,
+      OPEN_ID_RE,
+      "QQ Group OpenID",
+    )
+  );
+}
+
+function validateFeishuSemantics(cfg: FeishuConfig): string | undefined {
+  const appId = cfg.appId.trim();
+  if (appId.length > 0 && !FEISHU_APP_ID_RE.test(appId)) {
+    return 'Invalid config for "builtin.channel-feishu": appId must be empty or a valid Feishu/Lark App ID.';
+  }
+  return (
+    validateChannelWebhookRoute("builtin.channel-feishu", cfg.webhookRoute) ??
+    validateNamespacedSecretRef(
+      "builtin.channel-feishu",
+      "appSecretRef",
+      "bytedock.feishu",
+      cfg.appSecretRef,
+    ) ??
+    validateNamespacedSecretRef(
+      "builtin.channel-feishu",
+      "verificationTokenRef",
+      "bytedock.feishu",
+      cfg.verificationTokenRef,
+    ) ??
+    validateNamespacedSecretRef(
+      "builtin.channel-feishu",
+      "encryptKeyRef",
+      "bytedock.feishu",
+      cfg.encryptKeyRef,
+    ) ??
+    validateIdsWithRegex(
+      "builtin.channel-feishu",
+      "allowedUserIds",
+      cfg.allowedUserIds,
+      OPEN_ID_RE,
+      "Feishu open_id/user_id",
+    ) ??
+    validateIdsWithRegex(
+      "builtin.channel-feishu",
+      "allowedGroupIds",
+      cfg.allowedGroupIds,
+      OPEN_ID_RE,
+      "Feishu chat_id",
+    )
+  );
+}
+
+function validateDingTalkSemantics(cfg: DingTalkConfig): string | undefined {
+  const clientId = cfg.clientId.trim();
+  if (clientId.length > 0 && !DINGTALK_ID_RE.test(clientId)) {
+    return 'Invalid config for "builtin.channel-dingtalk": clientId must be empty or a valid DingTalk Client ID / AppKey.';
+  }
+  const robotCode = cfg.robotCode.trim();
+  if (robotCode.length > 0 && !DINGTALK_ID_RE.test(robotCode)) {
+    return 'Invalid config for "builtin.channel-dingtalk": robotCode must be empty or a valid DingTalk Robot Code.';
+  }
+  return (
+    validateNamespacedSecretRef(
+      "builtin.channel-dingtalk",
+      "clientSecretRef",
+      "bytedock.dingtalk",
+      cfg.clientSecretRef,
+    ) ??
+    validateIdsWithRegex(
+      "builtin.channel-dingtalk",
+      "allowedUserIds",
+      cfg.allowedUserIds,
+      DINGTALK_USER_ID_RE,
+      "DingTalk staffId/senderId",
+    ) ??
+    validateIdsWithRegex(
+      "builtin.channel-dingtalk",
+      "allowedGroupIds",
+      cfg.allowedGroupIds,
+      DINGTALK_GROUP_ID_RE,
+      "DingTalk conversationId",
+    )
+  );
+}
+
+function validateTelegramSemantics(cfg: TelegramConfig): string | undefined {
+  return (
+    validateNamespacedSecretRef(
+      "builtin.channel-telegram",
+      "botTokenRef",
+      "bytedock.telegram",
+      cfg.botTokenRef,
+    ) ??
+    validateIdsWithRegex(
+      "builtin.channel-telegram",
+      "allowedUserIds",
+      cfg.allowedUserIds,
+      TELEGRAM_USER_ID_RE,
+      "Telegram numeric user ID",
+    ) ??
+    validateIdsWithRegex(
+      "builtin.channel-telegram",
+      "allowedGroupIds",
+      cfg.allowedGroupIds,
+      TELEGRAM_GROUP_ID_RE,
+      "Telegram numeric chat/group ID",
+    )
+  );
+}
+
+function validateWeComSemantics(cfg: WeComConfig): string | undefined {
+  const corpId = cfg.corpId.trim();
+  if (corpId.length > 0 && !WECOM_CORP_ID_RE.test(corpId)) {
+    return 'Invalid config for "builtin.channel-wecom": corpId must be empty or a valid WeCom CorpID.';
+  }
+  const agentId = cfg.agentId.trim();
+  if (agentId.length > 0 && !WECOM_AGENT_ID_RE.test(agentId)) {
+    return 'Invalid config for "builtin.channel-wecom": agentId must be empty or a positive numeric WeCom AgentID.';
+  }
+  return (
+    validateChannelWebhookRoute("builtin.channel-wecom", cfg.webhookRoute) ??
+    validateNamespacedSecretRef(
+      "builtin.channel-wecom",
+      "corpSecretRef",
+      "bytedock.wecom",
+      cfg.corpSecretRef,
+    ) ??
+    validateNamespacedSecretRef(
+      "builtin.channel-wecom",
+      "callbackTokenRef",
+      "bytedock.wecom",
+      cfg.callbackTokenRef,
+    ) ??
+    validateNamespacedSecretRef(
+      "builtin.channel-wecom",
+      "encodingAesKeyRef",
+      "bytedock.wecom",
+      cfg.encodingAesKeyRef,
+    ) ??
+    validateIdsWithRegex(
+      "builtin.channel-wecom",
+      "allowedUserIds",
+      cfg.allowedUserIds,
+      WECOM_USER_ID_RE,
+      "WeCom UserID",
+    )
+  );
 }
 
 /** Validates and merges a plugin configuration patch/snapshot against builtin schemas and secret rules. */
@@ -293,10 +750,8 @@ export function validatePluginConfig(
     }
     if (pluginId === "community.napcat-qq") {
       const cfg = decoded as unknown as NapcatQqConfig;
-      const napcatErr = validateNapcatQqSemantics(cfg);
-      if (napcatErr) {
-        return { ok: false, message: napcatErr };
-      }
+      const err = validateNapcatQqSemantics(cfg);
+      if (err) return { ok: false, message: err };
       return {
         ok: true,
         config: {
@@ -305,8 +760,90 @@ export function validatePluginConfig(
           allowedHosts: [...normalizeHostList(cfg.allowedHosts)],
           webhookRoute: cfg.webhookRoute.trim(),
           tokenSecretRef: cfg.tokenSecretRef.trim(),
-          allowedUserIds: [...normalizeNumericIdList(cfg.allowedUserIds)],
-          allowedGroupIds: [...normalizeNumericIdList(cfg.allowedGroupIds)],
+          allowedUserIds: [...normalizeIdList(cfg.allowedUserIds)],
+          allowedGroupIds: [...normalizeIdList(cfg.allowedGroupIds)],
+        },
+      };
+    }
+    if (pluginId === "builtin.channel-qq-official") {
+      const cfg = decoded as unknown as QqOfficialConfig;
+      const err = validateQqOfficialSemantics(cfg);
+      if (err) return { ok: false, message: err };
+      return {
+        ok: true,
+        config: {
+          ...cfg,
+          appId: cfg.appId.trim(),
+          webhookRoute: cfg.webhookRoute.trim(),
+          clientSecretRef: cfg.clientSecretRef.trim(),
+          allowedUserIds: [...normalizeIdList(cfg.allowedUserIds)],
+          allowedGroupIds: [...normalizeIdList(cfg.allowedGroupIds)],
+        },
+      };
+    }
+    if (pluginId === "builtin.channel-feishu") {
+      const cfg = decoded as unknown as FeishuConfig;
+      const err = validateFeishuSemantics(cfg);
+      if (err) return { ok: false, message: err };
+      return {
+        ok: true,
+        config: {
+          ...cfg,
+          appId: cfg.appId.trim(),
+          webhookRoute: cfg.webhookRoute.trim(),
+          appSecretRef: cfg.appSecretRef.trim(),
+          verificationTokenRef: cfg.verificationTokenRef.trim(),
+          encryptKeyRef: cfg.encryptKeyRef.trim(),
+          allowedUserIds: [...normalizeIdList(cfg.allowedUserIds)],
+          allowedGroupIds: [...normalizeIdList(cfg.allowedGroupIds)],
+        },
+      };
+    }
+    if (pluginId === "builtin.channel-dingtalk") {
+      const cfg = decoded as unknown as DingTalkConfig;
+      const err = validateDingTalkSemantics(cfg);
+      if (err) return { ok: false, message: err };
+      return {
+        ok: true,
+        config: {
+          ...cfg,
+          clientId: cfg.clientId.trim(),
+          robotCode: cfg.robotCode.trim(),
+          clientSecretRef: cfg.clientSecretRef.trim(),
+          allowedUserIds: [...normalizeIdList(cfg.allowedUserIds)],
+          allowedGroupIds: [...normalizeIdList(cfg.allowedGroupIds)],
+        },
+      };
+    }
+    if (pluginId === "builtin.channel-telegram") {
+      const cfg = decoded as unknown as TelegramConfig;
+      const err = validateTelegramSemantics(cfg);
+      if (err) return { ok: false, message: err };
+      return {
+        ok: true,
+        config: {
+          ...cfg,
+          botTokenRef: cfg.botTokenRef.trim(),
+          allowedUserIds: [...normalizeIdList(cfg.allowedUserIds)],
+          allowedGroupIds: [...normalizeIdList(cfg.allowedGroupIds)],
+        },
+      };
+    }
+    if (pluginId === "builtin.channel-wecom") {
+      const cfg = decoded as unknown as WeComConfig;
+      const err = validateWeComSemantics(cfg);
+      if (err) return { ok: false, message: err };
+      return {
+        ok: true,
+        config: {
+          ...cfg,
+          corpId: cfg.corpId.trim(),
+          agentId: cfg.agentId.trim(),
+          webhookRoute: cfg.webhookRoute.trim(),
+          corpSecretRef: cfg.corpSecretRef.trim(),
+          callbackTokenRef: cfg.callbackTokenRef.trim(),
+          encodingAesKeyRef: cfg.encodingAesKeyRef.trim(),
+          allowedUserIds: [...normalizeIdList(cfg.allowedUserIds)],
         },
       };
     }
@@ -341,82 +878,6 @@ export interface PrivilegeAssessment {
   readonly reasons: ReadonlyArray<string>;
 }
 
-const NAPCAT_WEBHOOK_ROUTE_RE = /^\/api\/plugins\/community\.napcat-qq\/[A-Za-z0-9._/-]{1,128}$/;
-const NAPCAT_SECRET_REF_RE = /^bytedock\.napcat\.[A-Za-z0-9_-]{1,128}$/;
-const QQ_NUMERIC_ID_RE = /^[1-9]\d{0,15}$/;
-const STRICT_LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1"]);
-
-function normalizeNumericIdList(items: ReadonlyArray<string>): ReadonlyArray<string> {
-  const seen = new Set<string>();
-  const out: Array<string> = [];
-  for (const item of items) {
-    const clean = item.trim();
-    if (clean && !seen.has(clean)) {
-      seen.add(clean);
-      out.push(clean);
-    }
-  }
-  return out;
-}
-
-function validateNapcatQqSemantics(cfg: NapcatQqConfig): string | undefined {
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(cfg.oneBotBaseUrl.trim());
-  } catch {
-    return 'Invalid config for "community.napcat-qq": oneBotBaseUrl must be a valid http(s) URL.';
-  }
-  if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-    return 'Invalid config for "community.napcat-qq": oneBotBaseUrl protocol must be http or https.';
-  }
-  if (parsedUrl.username || parsedUrl.password || parsedUrl.search || parsedUrl.hash) {
-    return 'Invalid config for "community.napcat-qq": oneBotBaseUrl must not contain credentials, query parameters, or fragments.';
-  }
-  const normalizedHost = parsedUrl.hostname.toLowerCase().replace(/^\[|\]$/g, "");
-  if (cfg.endpointMode === "loopback-only" && !STRICT_LOOPBACK_HOSTS.has(normalizedHost)) {
-    return `Invalid config for "community.napcat-qq": oneBotBaseUrl host "${normalizedHost}" is forbidden in loopback-only mode (allowed: 127.0.0.1, localhost, ::1).`;
-  }
-  if (cfg.endpointMode === "loopback-only") {
-    for (const allowedHost of cfg.allowedHosts) {
-      const cleanHost = allowedHost
-        .trim()
-        .toLowerCase()
-        .replace(/^\[|\]$/g, "");
-      if (!STRICT_LOOPBACK_HOSTS.has(cleanHost)) {
-        return `Invalid config for "community.napcat-qq": allowedHosts entry "${allowedHost}" is forbidden in loopback-only mode.`;
-      }
-    }
-  }
-
-  const route = cfg.webhookRoute.trim();
-  if (
-    !NAPCAT_WEBHOOK_ROUTE_RE.test(route) ||
-    route.includes("..") ||
-    route.includes("//") ||
-    route.endsWith("/") ||
-    route === "/api/plugins/community.napcat-qq/health"
-  ) {
-    return 'Invalid config for "community.napcat-qq": webhookRoute must stay under "/api/plugins/community.napcat-qq/<path>" without traversal or /health collision.';
-  }
-
-  const secretRef = cfg.tokenSecretRef.trim();
-  if (!NAPCAT_SECRET_REF_RE.test(secretRef)) {
-    return 'Invalid config for "community.napcat-qq": tokenSecretRef must match "bytedock.napcat.<key>" with [A-Za-z0-9_-] key characters.';
-  }
-
-  for (const id of cfg.allowedUserIds) {
-    if (!QQ_NUMERIC_ID_RE.test(id.trim())) {
-      return `Invalid config for "community.napcat-qq": allowedUserIds entry "${id}" must be a positive numeric QQ ID.`;
-    }
-  }
-  for (const id of cfg.allowedGroupIds) {
-    if (!QQ_NUMERIC_ID_RE.test(id.trim())) {
-      return `Invalid config for "community.napcat-qq": allowedGroupIds entry "${id}" must be a positive numeric QQ group ID.`;
-    }
-  }
-  return undefined;
-}
-
 function listAddedStrings(
   prev: ReadonlyArray<string>,
   next: ReadonlyArray<string>,
@@ -433,7 +894,21 @@ function listRemovedStrings(
   return prev.filter((item) => !nextSet.has(item.trim().toLowerCase()));
 }
 
-/** Classifies whether a config patch touches firewall weakening/mode changes or sensitive permission expansion. */
+function listChangedConfigKeys(
+  prevConfig: Readonly<Record<string, unknown>>,
+  nextConfig: Readonly<Record<string, unknown>>,
+): ReadonlyArray<string> {
+  const keys = new Set([...Object.keys(prevConfig), ...Object.keys(nextConfig)]);
+  const changed: Array<string> = [];
+  for (const key of keys) {
+    if (JSON.stringify(prevConfig[key]) !== JSON.stringify(nextConfig[key])) {
+      changed.push(key);
+    }
+  }
+  return changed.sort();
+}
+
+/** Classifies whether a config patch touches firewall weakening/mode changes, bot channels, or sensitive permission expansion. */
 export function assessConfigPatchPrivilege(input: {
   readonly pluginId: string;
   readonly prevConfig: Readonly<Record<string, unknown>>;
@@ -516,46 +991,11 @@ export function assessConfigPatchPrivilege(input: {
       }
     }
 
-    if (input.pluginId === "community.napcat-qq") {
-      const strChanged = (field: string): boolean => {
-        const prevVal = typeof input.prevConfig[field] === "string" ? input.prevConfig[field] : "";
-        const nextVal = typeof input.nextConfig[field] === "string" ? input.nextConfig[field] : "";
-        return prevVal.trim() !== nextVal.trim();
-      };
-      if (strChanged("oneBotBaseUrl")) {
-        reasons.push("napcat-onebot-base-url-changed");
-      }
-      if (strChanged("tokenSecretRef")) {
-        reasons.push("napcat-token-secret-ref-changed");
-      }
-      if (strChanged("webhookRoute")) {
-        reasons.push("napcat-webhook-route-changed");
-      }
-      if (strChanged("webhookAuthMode")) {
-        reasons.push("napcat-webhook-auth-mode-changed");
-      }
-      const prevRequireAt = input.prevConfig.requireAtInGroup !== false;
-      const nextRequireAt = input.nextConfig.requireAtInGroup !== false;
-      if (prevRequireAt && !nextRequireAt) {
-        reasons.push("napcat-group-at-requirement-disabled");
-      }
-      for (const listField of ["allowedUserIds", "allowedGroupIds"] as const) {
-        const prevList = Array.isArray(input.prevConfig[listField])
-          ? (input.prevConfig[listField] as ReadonlyArray<unknown>).filter(
-              (v): v is string => typeof v === "string",
-            )
-          : [];
-        const nextList = Array.isArray(input.nextConfig[listField])
-          ? (input.nextConfig[listField] as ReadonlyArray<unknown>).filter(
-              (v): v is string => typeof v === "string",
-            )
-          : [];
-        if (
-          listAddedStrings(prevList, nextList).length > 0 ||
-          listRemovedStrings(prevList, nextList).length > 0
-        ) {
-          reasons.push(`napcat-${listField}-changed`);
-        }
+    // Fail-closed: ANY config change on any IM bot channel requires main-session human approval via MCP.
+    if (isBotChannelPluginId(input.pluginId)) {
+      const changedKeys = listChangedConfigKeys(input.prevConfig, input.nextConfig);
+      if (changedKeys.length > 0) {
+        reasons.push(`bot-channel-config-changed:${changedKeys.join(",")}`);
       }
     }
   }

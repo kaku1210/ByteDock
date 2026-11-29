@@ -374,7 +374,11 @@ export function handleControlPlaneStreamPayload(payload: unknown): void {
     emit();
     return;
   }
-  if (record.kind === "bots-updated" || record.kind === "napcat-event") {
+  if (
+    record.kind === "bots-updated" ||
+    record.kind === "napcat-event" ||
+    record.kind === "channel-event"
+  ) {
     const nextPending =
       typeof record.pendingDecisionGates === "number"
         ? Math.max(0, Math.trunc(record.pendingDecisionGates))

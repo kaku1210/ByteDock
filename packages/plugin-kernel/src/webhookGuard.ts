@@ -6,6 +6,7 @@ import type { PluginWebhookContribution } from "@bytedock/plugin-sdk/manifest";
 
 export const DEFAULT_WEBHOOK_RATE_LIMIT_PER_MIN = 50;
 export const DEFAULT_REPLAY_WINDOW_SECONDS = 300;
+const MAX_REPLAY_ENTRIES = 10_000;
 const PURE_HEALTH_ROUTE_RE = /\/(health|healthz|ping)$/u;
 
 export interface WebhookManifestLintViolation {
@@ -121,6 +122,7 @@ export function createWebhookRouteGuard(options: {
   const baseHeaders: Readonly<Record<string, string>> = {
     "X-Frame-Options": options.contribution.frameOptions ?? "DENY",
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
   };
 
   let requestTimestamps: Array<number> = [];
@@ -220,6 +222,11 @@ export function createWebhookRouteGuard(options: {
       lastAcceptedSeq = req.seq;
     }
     if (req.replayKey) {
+      while (seenKeys.size >= MAX_REPLAY_ENTRIES) {
+        const oldestKey = seenKeys.keys().next().value;
+        if (oldestKey === undefined) break;
+        seenKeys.delete(oldestKey);
+      }
       seenKeys.set(req.replayKey, now);
     }
 

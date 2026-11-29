@@ -600,7 +600,7 @@ export function ByteDockControlCenterModal({ host }: { readonly host: ByteDockMo
             onClick={() => setByteDockModalTab("bots")}
           >
             <BotIcon className="size-3.5" />
-            <T>Bots &amp; QQ</T>
+            <T>Bots &amp; Channels</T>
             {slotState.pendingDecisionGateCount > 0 ? (
               <span className="ml-1 rounded-full bg-warning/20 px-1.5 font-mono text-3xs text-warning">
                 {slotState.pendingDecisionGateCount}

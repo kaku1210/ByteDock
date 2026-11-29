@@ -7,6 +7,11 @@ import {
 import * as PluginKernel from "@bytedock/plugin-kernel";
 
 import { BUILTIN_METHODS, BUILTIN_PLUGIN_MANIFESTS } from "./BuiltinPluginManifests.ts";
+import { DINGTALK_PLUGIN_ID } from "./channels/DingTalkChannelService.ts";
+import { FEISHU_PLUGIN_ID } from "./channels/FeishuChannelService.ts";
+import { QQ_OFFICIAL_PLUGIN_ID } from "./channels/QqOfficialChannelService.ts";
+import { TELEGRAM_PLUGIN_ID } from "./channels/TelegramChannelService.ts";
+import { WECOM_PLUGIN_ID } from "./channels/WeComChannelService.ts";
 import {
   discoverLegacySourcesReadOnly,
   runLegacyReadOnlyImport,
@@ -19,6 +24,29 @@ import {
   type ControlPlaneActor,
   type PluginControlPlaneService,
 } from "./PluginControlPlane.ts";
+
+/** Offline configuration/read-only methods allowed for host UI clients while a bot channel plugin is disabled. */
+const HOST_OFFLINE_CHANNEL_METHODS: ReadonlySet<string> = new Set([
+  "status",
+  "testConnection",
+  "setSecrets",
+  "clearSecrets",
+  "setTokenSecret",
+  "clearTokenSecret",
+  "detectLocalConfig",
+  "importLocalConfig",
+]);
+
+function mapChannelErr(pluginId: string) {
+  return Effect.mapError(
+    (err: { readonly message: string }) =>
+      new PluginRpcError({
+        code: "invoke_failed",
+        pluginId,
+        message: err.message,
+      }),
+  );
+}
 
 /** Registers built-in first-party ByteDock plugins and RPC methods into PluginKernel once. */
 export const ensureBuiltinPluginsRegistered = Effect.fn(
@@ -54,7 +82,16 @@ export const invokeBuiltinPluginMethod = Effect.fn(
   readonly hostActorId?: string | undefined;
   readonly callerKind?: "host-client" | "mcp" | undefined;
 }): Effect.fn.Return<unknown, PluginRpcError> {
+  const callerKind = input.callerKind ?? "host-client";
+
   if (input.pluginId === CONTROL_PLANE_PLUGIN_ID) {
+    if (callerKind !== "host-client") {
+      return yield* new PluginRpcError({
+        code: "unauthorized",
+        pluginId: input.pluginId,
+        message: `Method "${input.pluginId}.${input.method}" requires an authenticated local host UI client.`,
+      });
+    }
     if (!input.controlPlane) {
       return yield* new PluginRpcError({
         code: "invoke_failed",
@@ -165,10 +202,27 @@ export const invokeBuiltinPluginMethod = Effect.fn(
     return null;
   }
 
-  // Enforce runtime enabled state for business plugins.
+  // Enforce strict MCP allowlist for all 6 bot channel plugins (status only).
+  if (
+    callerKind === "mcp" &&
+    PluginKernel.isBotChannelPluginId(input.pluginId) &&
+    input.method !== "status"
+  ) {
+    return yield* new PluginRpcError({
+      code: "unauthorized",
+      pluginId: input.pluginId,
+      message: `Method "${input.pluginId}.${input.method}" requires a local ByteDock host UI client.`,
+    });
+  }
+
+  // Enforce runtime enabled state for business plugins, while allowing host-client offline setup/status on disabled channels.
   if (input.controlPlane) {
     const enabled = yield* input.controlPlane.isPluginEnabled(input.pluginId);
-    if (!enabled) {
+    const allowedOfflineHostSetup =
+      callerKind === "host-client" &&
+      PluginKernel.isBotChannelPluginId(input.pluginId) &&
+      HOST_OFFLINE_CHANNEL_METHODS.has(input.method);
+    if (!enabled && !allowedOfflineHostSetup) {
       return yield* new PluginRpcError({
         code: "invoke_failed",
         pluginId: input.pluginId,
@@ -254,7 +308,6 @@ export const invokeBuiltinPluginMethod = Effect.fn(
   }
 
   if (input.pluginId === "builtin.bots-core") {
-    const callerKind = input.callerKind ?? "host-client";
     const body = (input.payload ?? {}) as Record<string, unknown>;
     const botsCore = input.controlPlane?.botsCore;
 
@@ -267,7 +320,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
         botsDir: "",
       };
       return {
-        channels: ["community.napcat-qq"],
+        channels: [...PluginKernel.BOT_CHANNEL_PLUGIN_IDS],
         soulPrefixGuard: Boolean(pluginConfig.soulPrefixGuard ?? true),
         memoryMode: String(pluginConfig.memoryMode ?? "append-only"),
         autoReplyEnabled: Boolean(pluginConfig.autoReplyEnabled ?? true),
@@ -276,6 +329,14 @@ export const invokeBuiltinPluginMethod = Effect.fn(
         decisionGateSurfaces: ["web", "desktop-tray", "mobile-readonly"],
         ...summary,
       };
+    }
+
+    if (input.method === "listChannels") {
+      if (!input.controlPlane) {
+        return { channels: [] };
+      }
+      const channels = yield* input.controlPlane.listChannelCatalog();
+      return { channels };
     }
 
     if (!botsCore) {
@@ -322,16 +383,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           entry: body.entry,
           source: typeof body.source === "string" ? body.source : input.hostActorId,
         })
-        .pipe(
-          Effect.mapError(
-            (err) =>
-              new PluginRpcError({
-                code: "invoke_failed",
-                pluginId: input.pluginId,
-                message: err.message,
-              }),
-          ),
-        );
+        .pipe(mapChannelErr(input.pluginId));
     }
 
     if (input.method === "openGate") {
@@ -350,16 +402,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           summary: body.summary,
           createdBy: input.hostActorId ?? "host-session",
         })
-        .pipe(
-          Effect.mapError(
-            (err) =>
-              new PluginRpcError({
-                code: "invoke_failed",
-                pluginId: input.pluginId,
-                message: err.message,
-              }),
-          ),
-        );
+        .pipe(mapChannelErr(input.pluginId));
     }
 
     if (callerKind !== "host-client") {
@@ -397,16 +440,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
                 : undefined,
           soulMarkdown: typeof body.soulMarkdown === "string" ? body.soulMarkdown : undefined,
         })
-        .pipe(
-          Effect.mapError(
-            (err) =>
-              new PluginRpcError({
-                code: "invoke_failed",
-                pluginId: input.pluginId,
-                message: err.message,
-              }),
-          ),
-        );
+        .pipe(mapChannelErr(input.pluginId));
     }
 
     if (input.method === "deleteBot") {
@@ -417,16 +451,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           message: "deleteBot requires string botId.",
         });
       }
-      return yield* botsCore.deleteBot(body.botId).pipe(
-        Effect.mapError(
-          (err) =>
-            new PluginRpcError({
-              code: "invoke_failed",
-              pluginId: input.pluginId,
-              message: err.message,
-            }),
-        ),
-      );
+      return yield* botsCore.deleteBot(body.botId).pipe(mapChannelErr(input.pluginId));
     }
 
     if (input.method === "updateSoul") {
@@ -442,16 +467,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           botId: body.botId,
           soulMarkdown: body.soulMarkdown,
         })
-        .pipe(
-          Effect.mapError(
-            (err) =>
-              new PluginRpcError({
-                code: "invoke_failed",
-                pluginId: input.pluginId,
-                message: err.message,
-              }),
-          ),
-        );
+        .pipe(mapChannelErr(input.pluginId));
     }
 
     if (input.method === "resolveGate") {
@@ -473,22 +489,389 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           resolvedVia: "control-center",
           note: typeof body.note === "string" ? body.note : undefined,
         })
-        .pipe(
-          Effect.mapError(
-            (err) =>
-              new PluginRpcError({
-                code: "invoke_failed",
-                pluginId: input.pluginId,
-                message: err.message,
-              }),
-          ),
-        );
+        .pipe(mapChannelErr(input.pluginId));
+    }
+  }
+
+  // Official Bot Channels dispatch
+  const body = (input.payload ?? {}) as Record<string, unknown>;
+  const official = input.controlPlane?.officialChannels;
+
+  if (input.pluginId === QQ_OFFICIAL_PLUGIN_ID) {
+    if (!official) {
+      return yield* new PluginRpcError({
+        code: "invoke_failed",
+        pluginId: input.pluginId,
+        message: "QQ Official channel service is unavailable.",
+      });
+    }
+    const ch = official.qqOfficial;
+    if (input.method === "status") return yield* ch.getStatus();
+    if (input.method === "testConnection") return yield* ch.testConnection();
+    if (input.method === "setSecrets") {
+      return yield* ch
+        .setSecrets({
+          clientSecret: typeof body.clientSecret === "string" ? body.clientSecret : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "clearSecrets") {
+      return yield* ch.clearSecrets().pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "detectLocalConfig") {
+      return yield* ch
+        .detectLocalConfig({
+          customDir: typeof body.customDir === "string" ? body.customDir : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "importLocalConfig") {
+      return yield* ch
+        .importLocalConfig({
+          customDir: typeof body.customDir === "string" ? body.customDir : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "connect") {
+      return yield* ch.connect().pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "disconnect") {
+      return yield* ch.disconnect();
+    }
+    if (input.method === "startPairing") {
+      const scope = body.scope === "group" ? "group" : "private";
+      return yield* ch.startPairing(scope).pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "simulateInbound") {
+      if (
+        (body.chatType !== "private" && body.chatType !== "group") ||
+        typeof body.userId !== "string" ||
+        typeof body.text !== "string"
+      ) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "simulateInbound requires chatType, userId, and text.",
+        });
+      }
+      return yield* ch
+        .simulateInbound({
+          chatType: body.chatType,
+          userId: body.userId,
+          groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+          text: body.text,
+          mentionedBot: typeof body.mentionedBot === "boolean" ? body.mentionedBot : undefined,
+          botId: typeof body.botId === "string" ? body.botId : undefined,
+          waitForDispatch:
+            typeof body.waitForDispatch === "boolean" ? body.waitForDispatch : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "sendReply") {
+      if (
+        (body.chatType !== "private" && body.chatType !== "group") ||
+        typeof body.targetId !== "string" ||
+        typeof body.text !== "string"
+      ) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "sendReply requires chatType, targetId, and text.",
+        });
+      }
+      return yield* ch.sendReply({
+        chatType: body.chatType,
+        targetId: body.targetId,
+        text: body.text,
+      });
+    }
+  }
+
+  if (input.pluginId === FEISHU_PLUGIN_ID) {
+    if (!official) {
+      return yield* new PluginRpcError({
+        code: "invoke_failed",
+        pluginId: input.pluginId,
+        message: "Feishu channel service is unavailable.",
+      });
+    }
+    const ch = official.feishu;
+    if (input.method === "status") return yield* ch.getStatus();
+    if (input.method === "testConnection") return yield* ch.testConnection();
+    if (input.method === "setSecrets") {
+      return yield* ch
+        .setSecrets({
+          appSecret: typeof body.appSecret === "string" ? body.appSecret : undefined,
+          verificationToken:
+            typeof body.verificationToken === "string" ? body.verificationToken : undefined,
+          encryptKey: typeof body.encryptKey === "string" ? body.encryptKey : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "clearSecrets") {
+      return yield* ch.clearSecrets().pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "connect") {
+      return yield* ch.connect().pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "disconnect") return yield* ch.disconnect();
+    if (input.method === "startPairing") {
+      const scope = body.scope === "group" ? "group" : "private";
+      return yield* ch.startPairing(scope).pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "simulateInbound") {
+      if (
+        (body.chatType !== "private" && body.chatType !== "group") ||
+        typeof body.userId !== "string" ||
+        typeof body.text !== "string"
+      ) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "simulateInbound requires chatType, userId, and text.",
+        });
+      }
+      return yield* ch
+        .simulateInbound({
+          chatType: body.chatType,
+          userId: body.userId,
+          groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+          text: body.text,
+          mentionedBot: typeof body.mentionedBot === "boolean" ? body.mentionedBot : undefined,
+          botId: typeof body.botId === "string" ? body.botId : undefined,
+          waitForDispatch:
+            typeof body.waitForDispatch === "boolean" ? body.waitForDispatch : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "sendReply") {
+      if (
+        (body.chatType !== "private" && body.chatType !== "group") ||
+        typeof body.targetId !== "string" ||
+        typeof body.text !== "string"
+      ) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "sendReply requires chatType, targetId, and text.",
+        });
+      }
+      return yield* ch.sendReply({
+        chatType: body.chatType,
+        targetId: body.targetId,
+        text: body.text,
+      });
+    }
+  }
+
+  if (input.pluginId === DINGTALK_PLUGIN_ID) {
+    if (!official) {
+      return yield* new PluginRpcError({
+        code: "invoke_failed",
+        pluginId: input.pluginId,
+        message: "DingTalk channel service is unavailable.",
+      });
+    }
+    const ch = official.dingtalk;
+    if (input.method === "status") return yield* ch.getStatus();
+    if (input.method === "testConnection") return yield* ch.testConnection();
+    if (input.method === "setSecrets") {
+      return yield* ch
+        .setSecrets({
+          clientSecret: typeof body.clientSecret === "string" ? body.clientSecret : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "clearSecrets") {
+      return yield* ch.clearSecrets().pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "connect") {
+      return yield* ch.connect().pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "disconnect") return yield* ch.disconnect();
+    if (input.method === "startPairing") {
+      const scope = body.scope === "group" ? "group" : "private";
+      return yield* ch.startPairing(scope).pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "simulateInbound") {
+      if (
+        (body.chatType !== "private" && body.chatType !== "group") ||
+        typeof body.userId !== "string" ||
+        typeof body.text !== "string"
+      ) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "simulateInbound requires chatType, userId, and text.",
+        });
+      }
+      return yield* ch
+        .simulateInbound({
+          chatType: body.chatType,
+          userId: body.userId,
+          groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+          text: body.text,
+          mentionedBot: typeof body.mentionedBot === "boolean" ? body.mentionedBot : undefined,
+          botId: typeof body.botId === "string" ? body.botId : undefined,
+          waitForDispatch:
+            typeof body.waitForDispatch === "boolean" ? body.waitForDispatch : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "sendReply") {
+      if (
+        (body.chatType !== "private" && body.chatType !== "group") ||
+        typeof body.targetId !== "string" ||
+        typeof body.text !== "string"
+      ) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "sendReply requires chatType, targetId, and text.",
+        });
+      }
+      return yield* ch.sendReply({
+        chatType: body.chatType,
+        targetId: body.targetId,
+        text: body.text,
+      });
+    }
+  }
+
+  if (input.pluginId === TELEGRAM_PLUGIN_ID) {
+    if (!official) {
+      return yield* new PluginRpcError({
+        code: "invoke_failed",
+        pluginId: input.pluginId,
+        message: "Telegram channel service is unavailable.",
+      });
+    }
+    const ch = official.telegram;
+    if (input.method === "status") return yield* ch.getStatus();
+    if (input.method === "testConnection") return yield* ch.testConnection();
+    if (input.method === "setSecrets") {
+      return yield* ch
+        .setSecrets({
+          botToken: typeof body.botToken === "string" ? body.botToken : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "clearSecrets") {
+      return yield* ch.clearSecrets().pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "connect") {
+      return yield* ch.connect().pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "disconnect") return yield* ch.disconnect();
+    if (input.method === "startPairing") {
+      const scope = body.scope === "group" ? "group" : "private";
+      return yield* ch.startPairing(scope).pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "simulateInbound") {
+      if (
+        (body.chatType !== "private" && body.chatType !== "group") ||
+        typeof body.userId !== "string" ||
+        typeof body.text !== "string"
+      ) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "simulateInbound requires chatType, userId, and text.",
+        });
+      }
+      return yield* ch
+        .simulateInbound({
+          chatType: body.chatType,
+          userId: body.userId,
+          groupId: typeof body.groupId === "string" ? body.groupId : undefined,
+          text: body.text,
+          mentionedBot: typeof body.mentionedBot === "boolean" ? body.mentionedBot : undefined,
+          botId: typeof body.botId === "string" ? body.botId : undefined,
+          waitForDispatch:
+            typeof body.waitForDispatch === "boolean" ? body.waitForDispatch : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "sendReply") {
+      if (
+        (body.chatType !== "private" && body.chatType !== "group") ||
+        typeof body.targetId !== "string" ||
+        typeof body.text !== "string"
+      ) {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "sendReply requires chatType, targetId, and text.",
+        });
+      }
+      return yield* ch.sendReply({
+        chatType: body.chatType,
+        targetId: body.targetId,
+        text: body.text,
+      });
+    }
+  }
+
+  if (input.pluginId === WECOM_PLUGIN_ID) {
+    if (!official) {
+      return yield* new PluginRpcError({
+        code: "invoke_failed",
+        pluginId: input.pluginId,
+        message: "WeCom channel service is unavailable.",
+      });
+    }
+    const ch = official.wecom;
+    if (input.method === "status") return yield* ch.getStatus();
+    if (input.method === "testConnection") return yield* ch.testConnection();
+    if (input.method === "setSecrets") {
+      return yield* ch
+        .setSecrets({
+          corpSecret: typeof body.corpSecret === "string" ? body.corpSecret : undefined,
+          callbackToken: typeof body.callbackToken === "string" ? body.callbackToken : undefined,
+          encodingAesKey: typeof body.encodingAesKey === "string" ? body.encodingAesKey : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "clearSecrets") {
+      return yield* ch.clearSecrets().pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "startPairing") {
+      return yield* ch.startPairing("private").pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "simulateInbound") {
+      if (typeof body.userId !== "string" || typeof body.text !== "string") {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "simulateInbound requires userId and text.",
+        });
+      }
+      return yield* ch
+        .simulateInbound({
+          userId: body.userId,
+          text: body.text,
+          botId: typeof body.botId === "string" ? body.botId : undefined,
+          waitForDispatch:
+            typeof body.waitForDispatch === "boolean" ? body.waitForDispatch : undefined,
+        })
+        .pipe(mapChannelErr(input.pluginId));
+    }
+    if (input.method === "sendReply") {
+      if (typeof body.targetId !== "string" || typeof body.text !== "string") {
+        return yield* new PluginRpcError({
+          code: "invoke_failed",
+          pluginId: input.pluginId,
+          message: "sendReply requires targetId and text.",
+        });
+      }
+      return yield* ch.sendReply({
+        targetId: body.targetId,
+        text: body.text,
+      });
     }
   }
 
   if (input.pluginId === "community.napcat-qq") {
-    const callerKind = input.callerKind ?? "host-client";
-    const body = (input.payload ?? {}) as Record<string, unknown>;
     const napcat = input.controlPlane?.napcat;
 
     if (input.method === "status") {
@@ -534,14 +917,6 @@ export const invokeBuiltinPluginMethod = Effect.fn(
       return yield* napcat.testConnection();
     }
 
-    if (callerKind !== "host-client") {
-      return yield* new PluginRpcError({
-        code: "unauthorized",
-        pluginId: input.pluginId,
-        message: `Method "${input.pluginId}.${input.method}" requires a local ByteDock host UI client.`,
-      });
-    }
-
     if (input.method === "setTokenSecret") {
       if (typeof body.token !== "string") {
         return yield* new PluginRpcError({
@@ -550,29 +925,11 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           message: "setTokenSecret requires a non-empty string token.",
         });
       }
-      return yield* napcat.setTokenSecret(body.token).pipe(
-        Effect.mapError(
-          (err) =>
-            new PluginRpcError({
-              code: "invoke_failed",
-              pluginId: input.pluginId,
-              message: err.message,
-            }),
-        ),
-      );
+      return yield* napcat.setTokenSecret(body.token).pipe(mapChannelErr(input.pluginId));
     }
 
     if (input.method === "clearTokenSecret") {
-      return yield* napcat.clearTokenSecret().pipe(
-        Effect.mapError(
-          (err) =>
-            new PluginRpcError({
-              code: "invoke_failed",
-              pluginId: input.pluginId,
-              message: err.message,
-            }),
-        ),
-      );
+      return yield* napcat.clearTokenSecret().pipe(mapChannelErr(input.pluginId));
     }
 
     if (input.method === "simulateInbound") {
@@ -599,16 +956,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
           waitForDispatch:
             typeof body.waitForDispatch === "boolean" ? body.waitForDispatch : undefined,
         })
-        .pipe(
-          Effect.mapError(
-            (err) =>
-              new PluginRpcError({
-                code: "invoke_failed",
-                pluginId: input.pluginId,
-                message: err.message,
-              }),
-          ),
-        );
+        .pipe(mapChannelErr(input.pluginId));
     }
 
     if (input.method === "sendReply") {
@@ -633,7 +981,7 @@ export const invokeBuiltinPluginMethod = Effect.fn(
   }
 
   if (input.pluginId === "builtin.legacy-importer") {
-    const body = (input.payload ?? {}) as {
+    const legacyBody = (input.payload ?? {}) as {
       readonly customSourceDir?: string | undefined;
       readonly sourceBaseDir?: string | undefined;
       readonly sourceBrand?: LegacySourceBrand | undefined;
@@ -643,8 +991,8 @@ export const invokeBuiltinPluginMethod = Effect.fn(
     };
     if (input.method === "scan") {
       const discovered = discoverLegacySourcesReadOnly();
-      const custom = body.customSourceDir
-        ? [scanLegacySourceReadOnly({ baseDir: body.customSourceDir, brand: "custom" })]
+      const custom = legacyBody.customSourceDir
+        ? [scanLegacySourceReadOnly({ baseDir: legacyBody.customSourceDir, brand: "custom" })]
         : [];
       return {
         targetStateDir: input.targetStateDir,
@@ -652,17 +1000,21 @@ export const invokeBuiltinPluginMethod = Effect.fn(
       };
     }
     if (input.method === "import") {
-      if (!body.sourceBaseDir || !Array.isArray(body.categories) || body.categories.length === 0) {
+      if (
+        !legacyBody.sourceBaseDir ||
+        !Array.isArray(legacyBody.categories) ||
+        legacyBody.categories.length === 0
+      ) {
         return { error: "sourceBaseDir and non-empty categories are required." };
       }
       return runLegacyReadOnlyImport({
-        sourceBaseDir: body.sourceBaseDir,
-        sourceBrand: body.sourceBrand,
+        sourceBaseDir: legacyBody.sourceBaseDir,
+        sourceBrand: legacyBody.sourceBrand,
         targetStateDir: input.targetStateDir,
-        categories: body.categories,
-        overwrite: body.overwrite ?? true,
+        categories: legacyBody.categories,
+        overwrite: legacyBody.overwrite ?? true,
         deferLockedStateDb:
-          body.deferLockedStateDb ?? Boolean(pluginConfig.deferLockedStateDb ?? true),
+          legacyBody.deferLockedStateDb ?? Boolean(pluginConfig.deferLockedStateDb ?? true),
       });
     }
   }

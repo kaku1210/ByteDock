@@ -134,14 +134,29 @@ function hostMatchesRule(host: string, pattern: string): boolean {
   return h === p || h.endsWith(`.${p}`);
 }
 
+function parseHexIpv4MappedTail(tail: string): string | undefined {
+  const parts = tail.split(":");
+  if (parts.length !== 2) return undefined;
+  const hiHex = parts[0] ?? "";
+  const loHex = parts[1] ?? "";
+  if (!/^[0-9a-f]{1,4}$/i.test(hiHex) || !/^[0-9a-f]{1,4}$/i.test(loHex)) {
+    return undefined;
+  }
+  const hi = Number.parseInt(hiHex, 16);
+  const lo = Number.parseInt(loHex, 16);
+  return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+}
+
 /**
- * Checks whether an IPv4 or IPv6 literal targets loopback, link-local, or RFC1918 private space.
- * Blocks SSRF DNS Rebinding after hostname resolution (Blueprint Ch. 5.2).
+ * Checks whether an IPv4 or IPv6 literal targets loopback, link-local, multicast, or RFC1918 private space.
+ * Handles both dotted and hex-normalized IPv4-mapped IPv6 literals (`::ffff:7f00:1`) to block SSRF bypasses.
  */
 export function isPrivateOrLoopbackIp(ipRaw: string): boolean {
   const ip = normalizeHost(ipRaw);
   if (ip.startsWith("::ffff:")) {
-    return isPrivateOrLoopbackIp(ip.slice("::ffff:".length));
+    const tail = ip.slice("::ffff:".length);
+    const decodedHexV4 = parseHexIpv4MappedTail(tail);
+    return isPrivateOrLoopbackIp(decodedHexV4 ?? tail);
   }
   if (NodeNet.isIPv4(ip)) {
     const parts = ip.split(".").map((p) => Number.parseInt(p, 10));
@@ -152,12 +167,14 @@ export function isPrivateOrLoopbackIp(ipRaw: string): boolean {
     if (a === 172 && b >= 16 && b <= 31) return true;
     if (a === 192 && b === 168) return true;
     if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
     return false;
   }
   if (NodeNet.isIPv6(ip)) {
     if (ip === "::1" || ip === "::") return true;
-    if (/^(fc|fd)/i.test(ip)) return true;
+    if (/^(fc|fd|ff)/i.test(ip)) return true;
     if (/^fe[89ab]/i.test(ip)) return true;
+    if (/^64:ff9b:/i.test(ip)) return true;
     return false;
   }
   return false;
@@ -591,11 +608,15 @@ export function createEgressGuard(input: {
       try {
         const parsed = new NodeURL.URL(req.url);
         host = parsed.hostname;
-        port = parsed.port ? Number(parsed.port) : parsed.protocol === "https:" ? 443 : 80;
+        port = parsed.port
+          ? Number(parsed.port)
+          : parsed.protocol === "https:" || parsed.protocol === "wss:"
+            ? 443
+            : 80;
       } catch {
         recordAudit({
           layer: "dispatcher",
-          host: req.url,
+          host: "[invalid-url]",
           verdict: "egress-denied",
           reason: "invalid-url",
           pluginId: req.pluginId,

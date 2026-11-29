@@ -1637,15 +1637,9 @@ export const makeHostControlService = (deps: HostControlDependencies): HostContr
       input.actor.kind === "host-client" ? "host-client" : "mcp";
     if (callerKind === "mcp") {
       const hostOnlyBotsMethods = new Set(["resolveGate", "upsertBot", "updateSoul", "deleteBot"]);
-      const hostOnlyNapcatMethods = new Set([
-        "setTokenSecret",
-        "clearTokenSecret",
-        "simulateInbound",
-        "sendReply",
-      ]);
       if (
         (pluginId === "builtin.bots-core" && hostOnlyBotsMethods.has(method)) ||
-        (pluginId === "community.napcat-qq" && hostOnlyNapcatMethods.has(method))
+        (PluginKernel.isBotChannelPluginId(pluginId) && method !== "status")
       ) {
         return yield* new ControlPlaneError({
           code: "host_client_required",

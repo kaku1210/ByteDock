@@ -11,6 +11,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -26,13 +27,19 @@ import type { ByteDockPluginManifest, PluginRuntimeDescriptor } from "@bytedock/
 
 import * as ServerSecretStore from "../auth/ServerSecretStore.ts";
 import * as ServerConfig from "../config.ts";
+import {
+  BotChannelError,
+  type BotChannelWebSocketFactory,
+  type BotsThreadBridge,
+} from "./BotChannelRouter.ts";
 import { makeBotsCoreService, type BotsCoreService } from "./BotsCoreService.ts";
 import { BUILTIN_METHODS, BUILTIN_PLUGIN_MANIFESTS } from "./BuiltinPluginManifests.ts";
 import {
-  makeNapCatChannelService,
-  type BotsThreadBridge,
-  type NapCatChannelService,
-} from "./NapCatChannelService.ts";
+  makeOfficialBotChannelsManager,
+  type BotChannelCatalogEntry,
+  type OfficialBotChannelsManager,
+} from "./channels/OfficialBotChannelsManager.ts";
+import { makeNapCatChannelService, type NapCatChannelService } from "./NapCatChannelService.ts";
 import {
   makePluginApprovalStore,
   type ApprovalKind,
@@ -200,10 +207,12 @@ export interface PluginControlPlaneService {
   readonly tokenOptimizer: TokenOptimizerTelemetryService;
   readonly botsCore: BotsCoreService;
   readonly napcat: NapCatChannelService;
+  readonly officialChannels: OfficialBotChannelsManager;
   readonly stateDir: string;
   readonly pluginConfigPath: string;
   readonly pluginsDir: string;
   readonly setThreadBridge: (bridge: BotsThreadBridge | undefined) => void;
+  readonly listChannelCatalog: () => Effect.Effect<ReadonlyArray<BotChannelCatalogEntry>>;
   readonly getState: () => Effect.Effect<ControlPlaneStateSnapshot>;
   readonly listDescriptors: () => Effect.Effect<ReadonlyArray<PluginRuntimeDescriptor>>;
   readonly isPluginEnabled: (pluginId: string) => Effect.Effect<boolean>;
@@ -275,11 +284,18 @@ function isJsonEqual(a: unknown, b: unknown): boolean {
   return JSON.stringify(a) === JSON.stringify(b);
 }
 
+function getDefaultPluginEnabled(pluginId: string): boolean {
+  if (PluginKernel.isBotChannelPluginId(pluginId)) {
+    return false;
+  }
+  return BUILTIN_BY_ID.has(pluginId);
+}
+
 function buildDefaultState(): InternalRuntimeState {
   const enabledByPlugin: Record<string, boolean> = {};
   const configByPlugin: Record<string, Readonly<Record<string, unknown>>> = {};
   for (const manifest of BUILTIN_PLUGIN_MANIFESTS) {
-    enabledByPlugin[manifest.id] = true;
+    enabledByPlugin[manifest.id] = getDefaultPluginEnabled(manifest.id);
     configByPlugin[manifest.id] = PluginKernel.getDefaultPluginConfig(manifest.id);
   }
   return {
@@ -420,6 +436,8 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   readonly pluginsDir: string;
   readonly secretStore?: ServerSecretStore.ServerSecretStore["Service"] | undefined;
   readonly fetchImpl?: typeof globalThis.fetch | undefined;
+  readonly webSocketFactory?: BotChannelWebSocketFactory | undefined;
+  readonly autoStartChannels?: boolean | undefined;
   readonly watchFiles?: boolean | undefined;
   readonly approvalTtlMs?: number | undefined;
 }) {
@@ -436,6 +454,16 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   const lastUiCommandRef = yield* Ref.make<UiControlCommand | undefined>(undefined);
   const eventsPubSub = yield* PubSub.unbounded<PluginsStreamEvent>();
   let hostMutationExecutor: HostMutationExecutor | undefined;
+  let currentThreadBridge: BotsThreadBridge | undefined;
+  let persistChannelPatchImpl:
+    | ((input: {
+        readonly pluginId: string;
+        readonly computePatch: (
+          prevConfig: Readonly<Record<string, unknown>>,
+        ) => Readonly<Record<string, unknown>> | null;
+        readonly actorSummary: string;
+      }) => Effect.Effect<void, BotChannelError>)
+    | undefined;
 
   const emitControlEvent = Effect.fn("PluginControlPlane.emitControlEvent")(function* (
     kind: string,
@@ -452,7 +480,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       pluginId: CONTROL_PLANE_PLUGIN_ID,
       topic: CONTROL_PLANE_EVENTS_TOPIC,
       qos: "interactive",
-      payload: { kind, ...payload },
+      payload: { ...payload, kind },
     });
   });
 
@@ -462,16 +490,71 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     emitEvent: (kind, payload) => emitControlEvent(kind, payload),
     initialNowMs: bootNowMs,
   });
+  const hasControlPlaneApproval = (requestId: string) =>
+    approvals
+      .listApprovals()
+      .pipe(Effect.map((list) => list.some((a) => a.requestId === requestId)));
   const napcat = yield* makeNapCatChannelService({
     kernel: options.kernel,
     botsCore,
     secretStore: options.secretStore,
-    hasControlPlaneApproval: (requestId) =>
-      approvals
-        .listApprovals()
-        .pipe(Effect.map((list) => list.some((a) => a.requestId === requestId))),
+    hasControlPlaneApproval,
     emitEvent: (kind, payload) => emitControlEvent(kind, payload),
     fetchImpl: options.fetchImpl,
+  });
+  const officialChannels = yield* makeOfficialBotChannelsManager({
+    kernel: options.kernel,
+    botsCore,
+    secretStore: options.secretStore,
+    getThreadBridge: () => currentThreadBridge,
+    hasControlPlaneApproval,
+    bindAllowlist: (bindInput) => {
+      if (!persistChannelPatchImpl) {
+        return Effect.fail(
+          new BotChannelError({ message: "Control plane persistence is not initialized." }),
+        );
+      }
+      return persistChannelPatchImpl({
+        pluginId: bindInput.pluginId,
+        actorSummary: "channel-pairing-bind",
+        computePatch: (prevConfig) => {
+          const patch: Record<string, unknown> = {};
+          if (bindInput.addUserId) {
+            const current = Array.isArray(prevConfig.allowedUserIds)
+              ? prevConfig.allowedUserIds.filter((v): v is string => typeof v === "string")
+              : [];
+            if (!current.includes(bindInput.addUserId)) {
+              patch.allowedUserIds = [...current, bindInput.addUserId];
+            }
+          }
+          if (bindInput.addGroupId && "allowedGroupIds" in prevConfig) {
+            const current = Array.isArray(prevConfig.allowedGroupIds)
+              ? prevConfig.allowedGroupIds.filter((v): v is string => typeof v === "string")
+              : [];
+            if (!current.includes(bindInput.addGroupId)) {
+              patch.allowedGroupIds = [...current, bindInput.addGroupId];
+            }
+          }
+          return Object.keys(patch).length > 0 ? patch : null;
+        },
+      });
+    },
+    applyImportedConfig: (importInput) => {
+      if (!persistChannelPatchImpl) {
+        return Effect.fail(
+          new BotChannelError({ message: "Control plane persistence is not initialized." }),
+        );
+      }
+      return persistChannelPatchImpl({
+        pluginId: importInput.pluginId,
+        actorSummary: "host:local-config-import",
+        computePatch: () => importInput.patch,
+      });
+    },
+    emitEvent: (kind, payload) => emitControlEvent(kind, payload),
+    fetchImpl: options.fetchImpl,
+    webSocketFactory: options.webSocketFactory,
+    autoStartChannels: options.autoStartChannels,
   });
 
   // Ensure builtin manifests and broker methods are registered once on the shared kernel.
@@ -508,8 +591,10 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   const syncRuntimeEffects = Effect.fn("PluginControlPlane.syncRuntimeEffects")(function* (
     next: InternalRuntimeState,
   ) {
+    const resolvedEnabled: Record<string, boolean> = {};
     for (const manifest of BUILTIN_PLUGIN_MANIFESTS) {
-      const enabled = next.enabledByPlugin[manifest.id] !== false;
+      const enabled = next.enabledByPlugin[manifest.id] ?? getDefaultPluginEnabled(manifest.id);
+      resolvedEnabled[manifest.id] = enabled;
       yield* options.kernel.hooks.setPluginEnabled(manifest.id, enabled);
       options.kernel.mcpBridge.setPluginEnabled(manifest.id, enabled);
     }
@@ -539,6 +624,11 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       napcatConfig: napcatCfg,
       botsConfig: botsCfg,
     });
+    yield* officialChannels.syncAll({
+      enabledByPlugin: resolvedEnabled,
+      configByPlugin: next.configByPlugin,
+      botsConfig: botsCfg,
+    });
   });
 
   const buildPluginEntries = Effect.fn("PluginControlPlane.buildPluginEntries")(function* (
@@ -547,7 +637,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
   ) {
     const list: Array<ControlPlanePluginEntry> = [];
     for (const manifest of BUILTIN_PLUGIN_MANIFESTS) {
-      const enabled = st.enabledByPlugin[manifest.id] !== false;
+      const enabled = st.enabledByPlugin[manifest.id] ?? getDefaultPluginEnabled(manifest.id);
       list.push({
         id: manifest.id,
         name: manifest.name,
@@ -609,7 +699,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
       const candidateEnabled: Record<string, boolean> = {};
       const candidateConfigs: Record<string, Readonly<Record<string, unknown>>> = {};
       for (const manifest of BUILTIN_PLUGIN_MANIFESTS) {
-        candidateEnabled[manifest.id] = true;
+        candidateEnabled[manifest.id] = getDefaultPluginEnabled(manifest.id);
         candidateConfigs[manifest.id] = PluginKernel.getDefaultPluginConfig(manifest.id);
       }
 
@@ -803,24 +893,68 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
 
     const outcome = yield* reloadUnlocked(`mutation:${args.pluginId}`);
     const entry = outcome.plugins.find((p) => p.id === args.pluginId);
+    const fallbackEnabled = getDefaultPluginEnabled(args.pluginId);
+    const effectiveEnabled = entry?.enabled ?? args.enabled ?? fallbackEnabled;
     yield* approvals.recordAudit({
       event: "config_applied",
       pluginId: args.pluginId,
       actor: args.actorSummary,
-      enabled: entry?.enabled ?? args.enabled ?? true,
+      enabled: effectiveEnabled,
       mtimeMs: updatedSnap.mtimeMs,
     });
 
     return {
       status: "applied",
       pluginId: args.pluginId,
-      enabled: entry?.enabled ?? args.enabled ?? true,
-      pluginStatus: entry?.status ?? "active",
+      enabled: effectiveEnabled,
+      pluginStatus: entry?.status ?? (effectiveEnabled ? "active" : "disabled"),
       config: entry?.config ?? args.config ?? {},
       activeRevision: outcome.activeRevision,
       mtimeMs: updatedSnap.mtimeMs,
     } satisfies Extract<ControlPlaneMutationOutcome, { readonly status: "applied" }>;
   });
+
+  persistChannelPatchImpl = (input) =>
+    opGate.withPermits(1)(
+      Effect.gen(function* () {
+        const attemptWrite = Effect.gen(function* () {
+          const st = yield* Ref.get(stateRef);
+          const prevConfig =
+            st.configByPlugin[input.pluginId] ??
+            PluginKernel.getDefaultPluginConfig(input.pluginId);
+          const patch = input.computePatch(prevConfig);
+          if (!patch) return;
+          const validated = PluginKernel.validatePluginConfig(input.pluginId, patch, prevConfig);
+          if (!validated.ok) {
+            return yield* new BotChannelError({ message: validated.message });
+          }
+          yield* applyPersistedMutationUnlocked({
+            pluginId: input.pluginId,
+            expectedMtimeMs: st.mtimeMs,
+            config: validated.config,
+            actorSummary: input.actorSummary,
+          });
+        });
+
+        return yield* attemptWrite.pipe(
+          Effect.catchIf(
+            (err): err is ControlPlaneError =>
+              err._tag === "ControlPlaneError" && err.code === "stale_config",
+            () => reloadUnlocked("channel-persist-retry").pipe(Effect.andThen(attemptWrite)),
+          ),
+          Effect.mapError((err) =>
+            err._tag === "BotChannelError"
+              ? err
+              : new BotChannelError({
+                  message:
+                    err._tag === "ControlPlaneError"
+                      ? err.message
+                      : `Failed persisting channel configuration for "${input.pluginId}".`,
+                }),
+          ),
+        );
+      }),
+    );
 
   const setPluginEnabled: PluginControlPlaneService["setPluginEnabled"] = (input) =>
     opGate.withPermits(1)(
@@ -858,10 +992,27 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
           });
         }
 
+        const isBotChannel = PluginKernel.isBotChannelPluginId(input.pluginId);
+        if (isBotChannel && input.actor.kind === "mcp-non-main") {
+          yield* approvals.recordAudit({
+            event: "channel_denied_non_main",
+            pluginId: input.pluginId,
+            operation: "setEnabled",
+            enabled: input.enabled,
+            actor: input.actor.actorId,
+            reason: input.actor.reason,
+          });
+          return yield* new ControlPlaneError({
+            code: "main_session_required",
+            pluginId: input.pluginId,
+            message: `Bot channel "${input.pluginId}" can only be toggled from a live local main ByteDock session (${input.actor.reason}).`,
+          });
+        }
+
         const expectedMtimeMs = input.expectedMtimeMs ?? st.mtimeMs;
         const prevEnabled =
           found.kind === "builtin"
-            ? st.enabledByPlugin[input.pluginId] !== false
+            ? (st.enabledByPlugin[input.pluginId] ?? getDefaultPluginEnabled(input.pluginId))
             : st.enabledByPlugin[input.pluginId] === true;
 
         // Determine if human approval is required for MCP callers.
@@ -876,8 +1027,12 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
           if (input.pluginId === "builtin.bots-core" && !input.enabled) {
             reasons.push("disable-bots-core-soul-guard");
           }
-          if (input.pluginId === "community.napcat-qq" && input.enabled && !prevEnabled) {
-            reasons.push("enable-napcat-qq-channel");
+          if (isBotChannel && input.enabled && !prevEnabled) {
+            reasons.push(
+              input.pluginId === "community.napcat-qq"
+                ? "enable-napcat-qq-channel"
+                : `enable-bot-channel:${input.pluginId}`,
+            );
           }
           if (found.kind === "local" && input.enabled) {
             const fp = found.local.permissionsFingerprint;
@@ -995,6 +1150,24 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
             code: "main_session_required",
             pluginId: input.pluginId,
             message: `Firewall rules for "builtin.egress-guard" can only be changed from a live local main ByteDock session (${input.actor.reason}).`,
+          });
+        }
+
+        if (
+          PluginKernel.isBotChannelPluginId(input.pluginId) &&
+          input.actor.kind === "mcp-non-main"
+        ) {
+          yield* approvals.recordAudit({
+            event: "channel_denied_non_main",
+            pluginId: input.pluginId,
+            operation: "patchConfig",
+            actor: input.actor.actorId,
+            reason: input.actor.reason,
+          });
+          return yield* new ControlPlaneError({
+            code: "main_session_required",
+            pluginId: input.pluginId,
+            message: `Bot channel "${input.pluginId}" configuration can only be changed from a live local main ByteDock session (${input.actor.reason}).`,
           });
         }
 
@@ -1250,13 +1423,27 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     Ref.get(stateRef).pipe(
       Effect.flatMap((st) => {
         if (BUILTIN_BY_ID.has(pluginId)) {
-          return Effect.succeed(st.enabledByPlugin[pluginId] !== false);
+          return Effect.succeed(st.enabledByPlugin[pluginId] ?? getDefaultPluginEnabled(pluginId));
         }
         const local = st.localPlugins.find((p) => p.manifest.id === pluginId);
         if (!local) return Effect.succeed(false);
         return approvals
           .isLocalPluginApproved(pluginId, local.permissionsFingerprint)
           .pipe(Effect.map((approved) => approved && st.enabledByPlugin[pluginId] === true));
+      }),
+    );
+
+  const listChannelCatalog: PluginControlPlaneService["listChannelCatalog"] = () =>
+    Ref.get(stateRef).pipe(
+      Effect.flatMap((st) => {
+        const enabledByPlugin: Record<string, boolean> = {};
+        for (const id of PluginKernel.BOT_CHANNEL_PLUGIN_IDS) {
+          enabledByPlugin[id] = st.enabledByPlugin[id] ?? getDefaultPluginEnabled(id);
+        }
+        return officialChannels.listChannelCatalog({
+          enabledByPlugin,
+          napcat,
+        });
       }),
     );
 
@@ -1329,7 +1516,7 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
 
   // Optional live fs.watch with 150ms debounce and self-write bounce suppression.
   if (options.watchFiles !== false) {
-    const watchTrigger = yield* PubSub.sliding<string>(8);
+    const watchTrigger = yield* Queue.sliding<string>(8);
     const configDir = NodePath.dirname(options.pluginConfigPath);
     const configFileName = NodePath.basename(options.pluginConfigPath);
     NodeFS.mkdirSync(configDir, { recursive: true });
@@ -1362,14 +1549,14 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
 
     yield* attachWatcher(configDir, false, (filename) => {
       if (!filename || filename === configFileName) {
-        PubSub.publishUnsafe(watchTrigger, "fs-config");
+        Queue.offerUnsafe(watchTrigger, "fs-config");
       }
     });
     yield* attachWatcher(options.pluginsDir, true, () => {
-      PubSub.publishUnsafe(watchTrigger, "fs-plugins");
+      Queue.offerUnsafe(watchTrigger, "fs-plugins");
     });
 
-    yield* Stream.fromPubSub(watchTrigger).pipe(
+    yield* Stream.fromQueue(watchTrigger).pipe(
       Stream.debounce(Duration.millis(150)),
       Stream.runForEach((reason) =>
         Effect.gen(function* () {
@@ -1393,12 +1580,15 @@ export const makePluginControlPlane = Effect.fn("PluginControlPlane.make")(funct
     tokenOptimizer,
     botsCore,
     napcat,
+    officialChannels,
     stateDir: options.stateDir,
     pluginConfigPath: options.pluginConfigPath,
     pluginsDir: options.pluginsDir,
     setThreadBridge: (bridge) => {
+      currentThreadBridge = bridge;
       napcat.setThreadBridge(bridge);
     },
+    listChannelCatalog,
     getState,
     listDescriptors,
     isPluginEnabled,
