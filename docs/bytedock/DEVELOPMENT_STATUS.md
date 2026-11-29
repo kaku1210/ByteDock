@@ -4,15 +4,15 @@
 
 ## 一、当前快照（截至 2026-11-29）
 
-| 维度                                   | 当前状态                                                                                                                                                            |
-| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 默认分支与最新代码状态                 | `main` / `develop`（最新功能提交 `0f01eee544`，已补齐 T3/T3 Plus 一键迁移启动弹窗、双库/ACP 复制、桌面端重启 IPC、NSIS 可选安装目录向导及 `10`、`11` 两份规划归档） |
-| 上游同步基线（`upstream-t3code-base`） | `534f28eb75`（`t3code-plus/develop`）                                                                                                                               |
-| 最新已发布桌面版 Release               | `v0.1.0-bytedock.3`（Windows x64 NSIS；本机另有未打 Tag / 未发布的待验测试包 `bytedock.4` / `bytedock.5`，待实机验收后再决定发布）                                  |
-| 上游缝隙台账（`seam-ledger.json`）     | 14 处缝隙，0 违规（`node scripts/check-seams.ts --base upstream-t3code-base` PASS）                                                                                 |
-| 零遥测静态门禁                         | 0 违规（`node scripts/check-zero-telemetry.ts` PASS）                                                                                                               |
-| 内置 AI 控制面 MCP 工具                | 9 个 `bytedock_*` 工具（全部经 `mcp-dynamic-bridge` 延迟发现，`layerTools` 零膨胀）                                                                                 |
-| OpenSpec 归档与活动变更                | 已归档 3 个（合入 10 份主规格 / 40 条需求至 `openspec/specs/`）；仅余 1 个活动变更 `bytedock-official-bot-channels`（待 QQ 官方通道真机联调后归档）                 |
+| 维度                                   | 当前状态                                                                                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 默认分支与最新代码状态                 | `main` / `develop`（最新功能提交 `0f01eee544`，已补齐 T3/T3 Plus 一键迁移启动弹窗、双库/ACP 复制、桌面端重启 IPC、NSIS 可选安装目录向导及 `10`–`12` 三份规划归档） |
+| 上游同步基线（`upstream-t3code-base`） | `534f28eb75`（`t3code-plus/develop`）                                                                                                                              |
+| 最新已发布桌面版 Release               | `v0.1.0-bytedock.3`（Windows x64 NSIS；本机另有未打 Tag / 未发布的待验测试包 `bytedock.4` / `bytedock.5`，待实机验收后再决定发布）                                 |
+| 上游缝隙台账（`seam-ledger.json`）     | 14 处缝隙，0 违规（`node scripts/check-seams.ts --base upstream-t3code-base` PASS）                                                                                |
+| 零遥测静态门禁                         | 0 违规（`node scripts/check-zero-telemetry.ts` PASS）                                                                                                              |
+| 内置 AI 控制面 MCP 工具                | 9 个 `bytedock_*` 工具（全部经 `mcp-dynamic-bridge` 延迟发现，`layerTools` 零膨胀）                                                                                |
+| OpenSpec 归档与活动变更                | 已归档 3 个（合入 10 份主规格 / 40 条需求至 `openspec/specs/`）；仅余 1 个活动变更 `bytedock-official-bot-channels`（待 QQ 官方通道真机联调后归档）                |
 
 ---
 
@@ -76,12 +76,13 @@
 | Web 浏览器测试（`LegacyMigrationPanel.browser.test.tsx`）                                                                         | `PASS` | Chromium 实测 1/1 通过（自动扫描、默认全选含 `usageDb` 与 `acpRuntime`、一键导入并调用 `relaunchApp`）                                                              |
 | Windows 桌面端真机全流程验收（自定义目录安装 `D:\AI Program Files\ByteDock` + 首次启动自动弹窗一键迁移双库与 ACP + 自动重启复核） | `PASS` | 2026-11-29 用户实机走查通过；本机实查 `D:\AI Program Files\ByteDock\ByteDock.exe` 正常运行，`legacy-import-receipt.json` 已生成，Antigravity ACP 与历史线程正常就绪 |
 
-### 5.2 两份新规划方案登记与状态
+### 5.2 三份规划方案登记与状态
 
-| 规划文档                                                                                   | 主题与范围                                                                                                                                                                                                                  | 当前阶段               | 代码改动与验证状态                                                                                                                                                                                   |
-| ------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md) | `CoByte` 全平台极轻远程客户端（`apps/remote` Preact Core ≤ 120 KB gzip + Worker 卸载/虚拟滚动 + `mobile-shell/` 极薄壳）、首轮零信任 E2EE + 设备私钥 PoP 签名、零知识 Go 中转（`infra/cobyte-relay`）与 Telegram 式 UI 规格 | **规划定稿，暂不开工** | `PLAN_ONLY / NOT_STARTED`：仅文档定稿，仓库零源码改动；确立「极致安全与移动端性能流畅」为第一要素，新目录/UI 直用 `CoByte`（方案 B），过渡期原封不动保留现有 `apps/mobile` 直至新版通过真机退役 Gate |
-| [11-cobyte-rebrand-plan.md](./11-cobyte-rebrand-plan.md)                                   | `CoByte` 品牌定名（公网/npm/GitHub 查重）、`cobyte.didyou.eat` 主站与 `byte.didyou.eat` 301 跳转、`kaku1210/CoByte` 个人仓库决策、`ByteDock` + `T3Code` + 图标全仓影响面盘点与 4 波次路线                                   | **归档留存，暂不实施** | `PLAN_ONLY / NOT_STARTED`：仓库源码与图标零改动；配套重做的 `CoByte` 视觉审核包已另行产出至仓外独立目录 `D:/Project/AgentLearn/CoByte-Assets-Review`，待审后按指令启动                               |
+| 规划文档                                                                                   | 主题与范围                                                                                                                                                                                                                                   | 当前阶段               | 代码改动与验证状态                                                                                                                                                                                   |
+| ------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md) | `CoByte` 全平台极轻远程客户端（`apps/remote` Preact Core ≤ 120 KB gzip + Worker 卸载/虚拟滚动 + `mobile-shell/` 极薄壳）、首轮零信任 E2EE + 设备私钥 PoP 签名、零知识 Go 中转（`infra/cobyte-relay`）与 Telegram 式 UI 规格                  | **规划定稿，暂不开工** | `PLAN_ONLY / NOT_STARTED`：仅文档定稿，仓库零源码改动；确立「极致安全与移动端性能流畅」为第一要素，新目录/UI 直用 `CoByte`（方案 B），过渡期原封不动保留现有 `apps/mobile` 直至新版通过真机退役 Gate |
+| [11-cobyte-rebrand-plan.md](./11-cobyte-rebrand-plan.md)                                   | `CoByte` 品牌定名（公网/npm/GitHub 查重）、`cobyte.didyou.eat` 主站与 `byte.didyou.eat` 301 跳转、`kaku1210/CoByte` 个人仓库决策、`ByteDock` + `T3Code` + 图标全仓影响面盘点与 4 波次路线                                                    | **归档留存，暂不实施** | `PLAN_ONLY / NOT_STARTED`：仓库源码与图标零改动；配套重做的 `CoByte` 视觉审核包已另行产出至仓外独立目录 `D:/Project/AgentLearn/CoByte-Assets-Review`，待审后按指令启动                               |
+| [12-pc-and-mobile-joint-integration-plan.md](./12-pc-and-mobile-joint-integration-plan.md) | PC 端 + 移动端统一「安全与性能优先」策略（含 PC `apps/web/dist` 276.76 MB / 99 MB Office WASM+字体与 `@clerk/*` 盘点）、Wave 0–4 首轮联调对齐计划，以及远控安全（10 项）/ 操作延迟（9 项）/ 帧率（5 项）/ 功耗与内存（6 项）真机量化验收标准 | **规划定稿，暂不开工** | `PLAN_ONLY / NOT_STARTED`：仅文档封板，仓库零源码改动；待与 PC 侧整体统筹排期后按 Wave 0 基线冻结与四维硬红线签收执行                                                                                |
 
 ### 5.3 OpenSpec 变更验收与归档状态台账
 
@@ -100,7 +101,7 @@
 
 - [x] **Windows 桌面端安装与一键迁移实机验收（PASS，2026-11-29）**：已完成 `D:\AI Program Files\ByteDock` 自定义目录安装、首次启动自动弹窗一键迁移双库与 Antigravity ACP 并自动重启复核。
 - [x] **AI 控制面一期 & 二期桌面端实机审批闭环（PASS，2026-11-29）**：已完成 9 工具活体探测、双段 `EgressProof`、低风险设置/插件热更、实时 UI 总线（通知、12 原语 Dock 看板、Control Center 自动打开）及两条高风险审批单（`builtin.egress-guard` + `host.settings`）人工批准落盘，并已归档 `bytedock-ai-control-plane`、`bytedock-full-ai-control` 与 `bytedock-bots-napcat-qq`（风险策略豁免真机登录）。
-- [ ] **QQ 官方零封号通道真机联调（`NOT_RUN`，对应 `bytedock-official-bot-channels` `6.1`）**：在 Control Center **Bots & Channels → QQ Official** 一键导入本机 `AppID: 1906342119`，启用连接官方 WebSocket 并用手机 QQ 实测 `/status`、任务派发与 Decision Gate `/approve`；通过后勾选 `6.1` 并归档最后 1 个活动 OpenSpec。
+- [ ] **QQ 官方零封号通道真机联调（`NOT_RUN`，对应 `bytedock-official-bot-channels` `6.1`，本轮用户暂缓处理）**：在 Control Center **Bots & Channels → QQ Official** 填入本地配置目录 `D:\Project\AgentLearn\DeskCourier\.local` 一键导入本机 `AppID: 1906342119`（同时只读导入 `qq-official\access.json` 白名单），启用连接官方 WebSocket 并用手机 QQ 实测 `/status`、任务派发与 Decision Gate `/approve`；通过后勾选 `6.1` 并归档最后 1 个活动 OpenSpec。
 
 ### P1 · 下一阶段产品化增强
 
@@ -109,7 +110,7 @@
 - [x] **T3 / T3 Plus 一键迁移启动弹窗与 Windows 可选目录安装向导**：首次空工作区自动探测弹窗、双库 + Antigravity ACP 复制、`relaunchApp` 一键重启与 NSIS 目录选择（2026-11-29 Windows 桌面实机验收 `PASS`）。
 - [ ] **工作区壳升级（Dockview 自由分屏）**：以 `Dockview` 替换静态右栏承载插件与多会话自由停靠/布局预设，复用现有 `PluginDockPanelHost` 与 `bytedock_ui_control` 接口。
 - [ ] **高频快捷指令**：输入框固定快捷指令（Pinned Quick Commands）。
-- [ ] **`CoByte` 全平台极轻远程客户端与零知识自建中转（规划定稿，暂不开工）**：按 [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md)（第一要素：极致远控安全与移动端性能流畅；首轮 E2EE + PoP 签名 + Preact ≤ 120 KB Core；方案 B 命名）推进 `infra/cobyte-relay` + `plugins/plugin-remote-gateway` + `apps/remote`；过渡期完整保留现有 `apps/mobile`。
+- [ ] **`CoByte` PC + 移动端性能安全优先与首轮联调（规划定稿，暂不开工）**：按 [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md) 与 [12-pc-and-mobile-joint-integration-plan.md](./12-pc-and-mobile-joint-integration-plan.md) 对齐 PC 端安全/性能基线与瘦身（99 MB Office WASM/字体按需化、去 `@clerk/*`）并推进 `infra/cobyte-relay` + `plugins/plugin-remote-gateway` + `apps/remote` 四维真机联调验收；过渡期完整保留现有 `apps/mobile`。
 - [ ] **CoByte 品牌更名与全量去 T3 化（归档留存，暂不实施）**：按 [11-cobyte-rebrand-plan.md](./11-cobyte-rebrand-plan.md) 分 4 波次推进，启动前需先确认内部源码脱钩粒度与仓外视觉资产审核定稿。
 
 ### P2 · 长期生态与上游演进
