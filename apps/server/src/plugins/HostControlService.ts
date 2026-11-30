@@ -71,6 +71,7 @@ const VALID_LEGACY_CATEGORIES = new Set<LegacyImportCategory>([
   "attachments",
   "usageDb",
   "secrets",
+  "providerAuth",
   "acpRuntime",
 ]);
 

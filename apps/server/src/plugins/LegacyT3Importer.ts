@@ -18,6 +18,7 @@ export type LegacyImportCategory =
   | "attachments"
   | "usageDb"
   | "secrets"
+  | "providerAuth"
   | "acpRuntime";
 
 const LEGACY_IMPORT_DENYLIST: ReadonlySet<string> = new Set([
@@ -87,6 +88,13 @@ const PENDING_STATE_DB_FILENAME = "statev2.sqlite.pending-import";
 const PENDING_USAGE_DB_FILENAME = "usage-estimates.sqlite.pending-import";
 const LEGACY_IMPORT_RECEIPT_FILENAME = "legacy-import-receipt.json";
 const ACP_RELEASE_ID_PATTERN = /^[a-f0-9]{64}$/u;
+const ANTIGRAVITY_TOKEN_FILENAMES = ["antigravity-oauth-token", "acp_token.json"] as const;
+const ANTIGRAVITY_PROFILE_AUTH_FILES = [
+  "antigravity-oauth-token",
+  "acp_token.json",
+  "settings.json",
+] as const;
+const CODEX_SHADOW_AUTH_FILENAME = "auth.json";
 
 function resolveUserdataDir(baseDir: string): string {
   const nested = NodePath.join(baseDir, "userdata");
@@ -250,6 +258,169 @@ function inspectAcpRuntimeReadOnly(
   };
 }
 
+interface ProviderAuthFileEntry {
+  readonly relSegments: ReadonlyArray<string>;
+  readonly sourcePath: string;
+  readonly bytes: number;
+}
+
+interface ProviderAuthScanResult {
+  readonly available: boolean;
+  readonly antigravityAccounts: number;
+  readonly codexAccounts: number;
+  readonly files: ReadonlyArray<ProviderAuthFileEntry>;
+  readonly fileCount: number;
+  readonly totalBytes: number;
+}
+
+/**
+ * Inspects isolated provider sign-in files under `<userdata>/providers/` strictly read-only.
+ * Copies only per-account auth files (Antigravity OAuth tokens + settings, Codex shadow auth)
+ * and deliberately skips caches, logs, brain artifacts, and junctions.
+ */
+function inspectProviderAuthReadOnly(userdataDir: string): ProviderAuthScanResult {
+  const providersDir = NodePath.join(userdataDir, "providers");
+  const files: Array<ProviderAuthFileEntry> = [];
+  let antigravityAccounts = 0;
+  let codexAccounts = 0;
+
+  if (!NodeFS.existsSync(providersDir) || isSymbolicLinkSafe(providersDir)) {
+    return {
+      available: false,
+      antigravityAccounts: 0,
+      codexAccounts: 0,
+      files: [],
+      fileCount: 0,
+      totalBytes: 0,
+    };
+  }
+
+  const antigravityRoot = NodePath.join(providersDir, "antigravity");
+  if (
+    NodeFS.existsSync(antigravityRoot) &&
+    !isSymbolicLinkSafe(antigravityRoot) &&
+    NodeFS.statSync(antigravityRoot).isDirectory()
+  ) {
+    let profileEntries: ReadonlyArray<NodeFS.Dirent> = [];
+    try {
+      profileEntries = NodeFS.readdirSync(antigravityRoot, { withFileTypes: true });
+    } catch {
+      profileEntries = [];
+    }
+    for (const profileEntry of profileEntries) {
+      if (!profileEntry.isDirectory() || profileEntry.isSymbolicLink()) continue;
+      const profileDir = NodePath.join(antigravityRoot, profileEntry.name);
+      const acpDir = NodePath.join(profileDir, "antigravity-acp");
+      if (!NodeFS.existsSync(acpDir) || isSymbolicLinkSafe(acpDir)) continue;
+      try {
+        if (!NodeFS.statSync(acpDir).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+
+      const hasToken = ANTIGRAVITY_TOKEN_FILENAMES.some((filename) => {
+        const candidate = NodePath.join(acpDir, filename);
+        if (!NodeFS.existsSync(candidate) || isSymbolicLinkSafe(candidate)) return false;
+        try {
+          return NodeFS.statSync(candidate).isFile();
+        } catch {
+          return false;
+        }
+      });
+      if (!hasToken) continue;
+
+      let accountHasFiles = false;
+      for (const filename of ANTIGRAVITY_PROFILE_AUTH_FILES) {
+        const candidate = NodePath.join(acpDir, filename);
+        if (!NodeFS.existsSync(candidate) || isSymbolicLinkSafe(candidate)) continue;
+        try {
+          const stat = NodeFS.statSync(candidate);
+          if (!stat.isFile()) continue;
+          files.push({
+            relSegments: [
+              "providers",
+              "antigravity",
+              profileEntry.name,
+              "antigravity-acp",
+              filename,
+            ],
+            sourcePath: candidate,
+            bytes: stat.size,
+          });
+          accountHasFiles = true;
+        } catch {
+          // Ignore unreadable transient files during read-only scan.
+        }
+      }
+      if (accountHasFiles) {
+        antigravityAccounts += 1;
+      }
+    }
+  }
+
+  const codexRoot = NodePath.join(providersDir, "codex");
+  if (
+    NodeFS.existsSync(codexRoot) &&
+    !isSymbolicLinkSafe(codexRoot) &&
+    NodeFS.statSync(codexRoot).isDirectory()
+  ) {
+    let instanceEntries: ReadonlyArray<NodeFS.Dirent> = [];
+    try {
+      instanceEntries = NodeFS.readdirSync(codexRoot, { withFileTypes: true });
+    } catch {
+      instanceEntries = [];
+    }
+    for (const instanceEntry of instanceEntries) {
+      if (!instanceEntry.isDirectory() || instanceEntry.isSymbolicLink()) continue;
+      const shadowDir = NodePath.join(codexRoot, instanceEntry.name, "shadow");
+      if (!NodeFS.existsSync(shadowDir) || isSymbolicLinkSafe(shadowDir)) continue;
+      const authFile = NodePath.join(shadowDir, CODEX_SHADOW_AUTH_FILENAME);
+      if (!NodeFS.existsSync(authFile) || isSymbolicLinkSafe(authFile)) continue;
+      try {
+        const stat = NodeFS.statSync(authFile);
+        if (!stat.isFile()) continue;
+        files.push({
+          relSegments: [
+            "providers",
+            "codex",
+            instanceEntry.name,
+            "shadow",
+            CODEX_SHADOW_AUTH_FILENAME,
+          ],
+          sourcePath: authFile,
+          bytes: stat.size,
+        });
+        codexAccounts += 1;
+      } catch {
+        // Ignore unreadable transient files during read-only scan.
+      }
+    }
+  }
+
+  const totalBytes = files.reduce((acc, entry) => acc + entry.bytes, 0);
+  return {
+    available: files.length > 0,
+    antigravityAccounts,
+    codexAccounts,
+    files,
+    fileCount: files.length,
+    totalBytes,
+  };
+}
+
+function formatProviderAuthDetail(meta: ProviderAuthScanResult): string {
+  const parts: Array<string> = [];
+  if (meta.antigravityAccounts > 0) {
+    parts.push(
+      `${meta.antigravityAccounts} Antigravity ${meta.antigravityAccounts === 1 ? "account" : "accounts"}`,
+    );
+  }
+  if (meta.codexAccounts > 0) {
+    parts.push(`${meta.codexAccounts} Codex ${meta.codexAccounts === 1 ? "account" : "accounts"}`);
+  }
+  return parts.length > 0 ? parts.join(" · ") : "Antigravity / Codex account sign-in tokens";
+}
+
 /** Returns true when a legacy read-only import receipt already exists in the ByteDock state dir. */
 export function hasLegacyImportReceipt(targetStateDir: string): boolean {
   return NodeFS.existsSync(NodePath.join(targetStateDir, LEGACY_IMPORT_RECEIPT_FILENAME));
@@ -409,6 +580,7 @@ export function scanLegacySourceReadOnly(input: {
   const attachmentsStat = measurePathStats(NodePath.join(userdataDir, "attachments"));
   const usageDbStat = measurePathStats(NodePath.join(userdataDir, "usage-estimates.sqlite"));
   const secretsStat = measurePathStats(NodePath.join(userdataDir, "secrets"));
+  const providerAuthMeta = inspectProviderAuthReadOnly(userdataDir);
   const acpMeta = inspectAcpRuntimeReadOnly(resolveLegacyRootDir(input.baseDir));
 
   const categories: ReadonlyArray<LegacyCategorySummary> = [
@@ -465,6 +637,13 @@ export function scanLegacySourceReadOnly(input: {
       detail: "secrets/ (provider keys only, excludes clerk & telemetry)",
     },
     {
+      category: "providerAuth",
+      available: providerAuthMeta.available,
+      fileCount: providerAuthMeta.fileCount,
+      totalBytes: providerAuthMeta.totalBytes,
+      detail: formatProviderAuthDetail(providerAuthMeta),
+    },
+    {
       category: "acpRuntime",
       available: acpMeta.available,
       fileCount: acpMeta.fileCount,
@@ -484,6 +663,7 @@ export function scanLegacySourceReadOnly(input: {
       sqliteMeta.compatible ||
       settingsFiles > 0 ||
       keybindingsStat.fileCount > 0 ||
+      providerAuthMeta.available ||
       acpMeta.available,
     projectCount: sqliteMeta.projectCount,
     threadCount: sqliteMeta.threadCount,
@@ -788,6 +968,42 @@ async function copyLegacyCategories(options: LegacyImportOptions): Promise<Legac
             targetPath: targetDb,
           });
         }
+        break;
+      }
+
+      case "providerAuth": {
+        const authMeta = inspectProviderAuthReadOnly(sourceUserdataDir);
+        if (!authMeta.available) {
+          outcomes.push({ category, status: "skipped-missing", filesCopied: 0, bytesCopied: 0 });
+          break;
+        }
+        const targetProvidersDir = NodePath.join(options.targetStateDir, "providers");
+        if (isSymbolicLinkSafe(targetProvidersDir)) {
+          throw new Error("Target provider auth directory must not be a symbolic link.");
+        }
+        let filesCopied = 0;
+        let bytesCopied = 0;
+        for (const entry of authMeta.files) {
+          const destPath = NodePath.join(options.targetStateDir, ...entry.relSegments);
+          if (isSymbolicLinkSafe(destPath) || isSymbolicLinkSafe(NodePath.dirname(destPath))) {
+            continue;
+          }
+          const res = await copyFileSafe(entry.sourcePath, destPath, overwrite);
+          if (res.copied) {
+            filesCopied += 1;
+            bytesCopied += res.bytes;
+          }
+        }
+        if (filesCopied > 0 && deferLockedStateDb) {
+          restartRequired = true;
+        }
+        outcomes.push({
+          category,
+          status: filesCopied > 0 ? "imported" : "skipped-exists",
+          filesCopied,
+          bytesCopied,
+          targetPath: targetProvidersDir,
+        });
         break;
       }
 

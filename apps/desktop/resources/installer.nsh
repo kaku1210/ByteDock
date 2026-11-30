@@ -7,6 +7,16 @@
   !define T3StrRep '${StrRep}'
 !endif
 
+; Declare a compile-time InstallDir without a trailing backslash so NSIS's native
+; Browse dialog immediately appends \${APP_FILENAME} in the directory input box
+; when the user picks a parent folder (e.g. E:\Program -> E:\Program\ByteDock).
+; Runtime .onInit (multiUser.nsh) still overrides $INSTDIR with registry/UserProgramFiles/D=.
+!macro customHeader
+  !ifndef BUILD_UNINSTALLER
+    InstallDir "$LOCALAPPDATA\Programs\${APP_FILENAME}"
+  !endif
+!macroend
+
 !macro customAppRunningMessages
   Push $0
   Push $1

@@ -109,6 +109,7 @@
 - [x] **Token Optimizer & 性能可观测 UI**：常驻单行底栏 `TTFT / 总耗时 / 有效 TPS / 缓存命中率`、单步请求延迟明细（Context X-Ray 三态诚实账单）与防挂死 Watchdog 温和提醒。
 - [x] **Bots Core & NapCatQQ 业务闭环 UI**：`SOUL.md` / `MEMORY.md` 编管、ByteDock 线程绑定、Bot Decision Gate、回环 OneBot v11 Webhook/回发与本地模拟面板（因 QQ 封号风险默认关闭并豁免真机登录，已归档）。
 - [x] **T3 / T3 Plus 一键迁移启动弹窗与 Windows 可选目录安装向导**：首次空工作区自动探测弹窗、双库 + Antigravity ACP 复制、`relaunchApp` 一键重启与 NSIS 目录选择（2026-11-29 Windows 桌面实机验收 `PASS`）。
+- [ ] **非商业开源代码签名接入（消除 Windows Defender SmartScreen 拦截弹窗）**：评估并申请 **SignPath Foundation**（面向符合条件的非商业开源项目免费提供代码签名，需接入其 GitHub Actions / CI 审核流程），或视主体条件启用仓库已预埋的 **Azure Trusted Signing**（`scripts/build-desktop-artifact.ts` 与 `.github/workflows/release-desktop.yml`）。
 - [ ] **工作区壳升级（Dockview 自由分屏）**：以 `Dockview` 替换静态右栏承载插件与多会话自由停靠/布局预设，复用现有 `PluginDockPanelHost` 与 `bytedock_ui_control` 接口。
 - [ ] **高频快捷指令**：输入框固定快捷指令（Pinned Quick Commands）。
 - [ ] **`CoByte` PC + 移动端性能安全优先与首轮联调（规划定稿，暂不开工）**：按 [10-remote-client-and-relay-architecture.md](./10-remote-client-and-relay-architecture.md) 与 [12-pc-and-mobile-joint-integration-plan.md](./12-pc-and-mobile-joint-integration-plan.md) 对齐 PC 端安全/性能基线与瘦身（99 MB Office WASM/字体按需化、去 `@clerk/*`）并推进 `infra/cobyte-relay` + `plugins/plugin-remote-gateway` + `apps/remote` 四维真机联调验收；过渡期完整保留现有 `apps/mobile`。

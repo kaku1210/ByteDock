@@ -1,6 +1,7 @@
 import type {
   DesktopWindowsDefenderExclusionEntry,
   DesktopWindowsDefenderExclusionKind,
+  DesktopWindowsDefenderExclusionsApplyOptions,
   DesktopWindowsDefenderExclusionsState,
 } from "@t3tools/contracts";
 import * as HostProcess from "@t3tools/shared/HostProcess";
@@ -76,6 +77,8 @@ const decodeProbePayloadOption = Schema.decodeUnknownOption(ProbePayloadSchema);
 const ApplyInputJson = Schema.fromJsonString(
   Schema.Struct({
     paths: Schema.Array(Schema.String),
+    removeLegacyPaths: Schema.optional(Schema.Array(Schema.String)),
+    removeLegacyInstallDirNames: Schema.optional(Schema.Array(Schema.String)),
   }),
 );
 const encodeApplyInput = Schema.encodeEffect(ApplyInputJson);
@@ -83,10 +86,19 @@ const encodeApplyInput = Schema.encodeEffect(ApplyInputJson);
 const ApplyResultSchema = Schema.Struct({
   ok: Schema.Boolean,
   excludedPaths: Schema.Array(Schema.String),
+  removedLegacyPaths: Schema.optional(Schema.Array(Schema.String)),
   error: Schema.NullOr(Schema.String),
 });
 const ApplyResultJson = Schema.fromJsonString(ApplyResultSchema);
 const decodeApplyResult = Schema.decodeEffect(ApplyResultJson);
+
+const LEGACY_WINDOWS_DEFENDER_INSTALL_DIR_NAMES = [
+  "T3 Code",
+  "T3 Code Plus",
+  "T3 Code (Alpha)",
+  "T3 Code (Beta)",
+  "T3 Code (Nightly)",
+] as const;
 
 // Reads real-time protection status and, when permitted, live ExclusionPath entries.
 // Output is UTF-8 JSON encoded in Base64 to avoid Windows console codepage corruption.
@@ -133,8 +145,8 @@ $payload = [ordered]@{
 [Console]::Out.Write([Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($payload)))
 `;
 
-// Runs inside an elevated PowerShell child process so Add-MpPreference and Get-MpPreference
-// verification both execute under Administrator privileges.
+// Runs inside an elevated PowerShell child process so Add-MpPreference, optional legacy
+// Remove-MpPreference cleanup, and Get-MpPreference verification all execute under Administrator privileges.
 const WINDOWS_DEFENDER_APPLY_SCRIPT = `param(
   [Parameter(Mandatory = $true)][string]$InputPath,
   [Parameter(Mandatory = $true)][string]$ResultPath
@@ -143,7 +155,16 @@ $ErrorActionPreference = 'Stop'
 $result = [ordered]@{
   ok = $false
   excludedPaths = @()
+  removedLegacyPaths = @()
   error = $null
+}
+function Normalize-WinPath([string]$raw) {
+  if ([string]::IsNullOrWhiteSpace($raw)) { return '' }
+  $trimmed = $raw.Trim().Replace('/', '\\')
+  if ($trimmed -match '^[a-zA-Z]:\\\\*$') {
+    return ($trimmed.Substring(0, 2).ToLowerInvariant() + '\\')
+  }
+  return $trimmed.TrimEnd('\\').ToLowerInvariant()
 }
 try {
   $rawInput = [System.IO.File]::ReadAllText($InputPath, [System.Text.Encoding]::UTF8)
@@ -152,6 +173,70 @@ try {
   if ($paths.Count -gt 0) {
     Add-MpPreference -ExclusionPath $paths -ErrorAction Stop
   }
+  $removeExactRaw = @()
+  if ($null -ne $parsed.removeLegacyPaths) {
+    $removeExactRaw = @($parsed.removeLegacyPaths | Where-Object { $_ -is [string] -and $_.Trim().Length -gt 0 })
+  }
+  $removeDirNamesRaw = @()
+  if ($null -ne $parsed.removeLegacyInstallDirNames) {
+    $removeDirNamesRaw = @($parsed.removeLegacyInstallDirNames | Where-Object { $_ -is [string] -and $_.Trim().Length -gt 0 })
+  }
+  $removedLegacy = @()
+  if ($removeExactRaw.Count -gt 0 -or $removeDirNamesRaw.Count -gt 0) {
+    $normTargets = @($paths | ForEach-Object { Normalize-WinPath $_ } | Where-Object { $_.Length -gt 0 })
+    $removeExactSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in $removeExactRaw) {
+      $np = Normalize-WinPath $p
+      if ($np.Length -gt 0) { [void]$removeExactSet.Add($np) }
+    }
+    $removeDirNameSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $removeDirNamesRaw) {
+      $trimmedName = $name.Trim()
+      if ($trimmedName.Length -gt 0) { [void]$removeDirNameSet.Add($trimmedName) }
+    }
+    $currentPref = Get-MpPreference -ErrorAction Stop
+    $currentExcluded = @()
+    if ($null -ne $currentPref -and $null -ne $currentPref.ExclusionPath) {
+      $currentExcluded = @($currentPref.ExclusionPath | Where-Object { $_ -is [string] -and $_.Trim().Length -gt 0 -and $_.Trim() -notlike 'N/A:*' })
+    }
+    $toRemove = @()
+    foreach ($entry in $currentExcluded) {
+      $normEntry = Normalize-WinPath $entry
+      if ($normEntry.Length -eq 0) { continue }
+      $protectsTarget = $false
+      foreach ($t in $normTargets) {
+        if ($t -eq $normEntry) { $protectsTarget = $true; break }
+        if ($normEntry.EndsWith('\\')) {
+          if ($t.StartsWith($normEntry)) { $protectsTarget = $true; break }
+        } elseif ($t.StartsWith($normEntry + '\\')) {
+          $protectsTarget = $true; break
+        }
+      }
+      if ($protectsTarget) { continue }
+      $matched = $removeExactSet.Contains($normEntry)
+      if (-not $matched -and $removeDirNameSet.Count -gt 0) {
+        $cleaned = $entry.Trim().Replace('/', '\\').TrimEnd('\\')
+        $leaf = [System.IO.Path]::GetFileName($cleaned)
+        if (-not [string]::IsNullOrWhiteSpace($leaf) -and $removeDirNameSet.Contains($leaf)) {
+          $isGitRepo = $false
+          try {
+            $gitDir = Join-Path -Path $cleaned -ChildPath '.git'
+            if (Test-Path -LiteralPath $gitDir) { $isGitRepo = $true }
+          } catch {}
+          if (-not $isGitRepo) {
+            $matched = $true
+          }
+        }
+      }
+      if ($matched) {
+        $toRemove += $entry
+      }
+    }
+    if ($toRemove.Count -gt 0) {
+      Remove-MpPreference -ExclusionPath $toRemove -ErrorAction Stop
+      $removedLegacy = @($toRemove)
+    }
+  }
   $pref = Get-MpPreference -ErrorAction Stop
   $excluded = @()
   if ($null -ne $pref -and $null -ne $pref.ExclusionPath) {
@@ -159,6 +244,7 @@ try {
   }
   $result.ok = $true
   $result.excludedPaths = @($excluded)
+  $result.removedLegacyPaths = @($removedLegacy)
 } catch {
   $result.error = $_.Exception.Message
 }
@@ -284,6 +370,91 @@ export function resolveWindowsDefenderTargetEntries(input: {
     unique.push(candidate);
   }
   return unique;
+}
+
+export function resolveLegacyWindowsDefenderExactRemovalPaths(input: {
+  readonly platform: NodeJS.Platform;
+  readonly homeDirectory: string | undefined;
+  readonly targetPaths: readonly string[];
+}): readonly string[] {
+  if (
+    input.platform !== "win32" ||
+    !input.homeDirectory ||
+    input.homeDirectory.trim().length === 0
+  ) {
+    return [];
+  }
+  const normalizedTargets = input.targetPaths
+    .map((entry) => normalizeWindowsPath(entry))
+    .filter((entry) => entry.length > 0);
+  const candidates = [
+    joinWindowsPath(input.homeDirectory, ".t3", "tools", "antigravity-acp"),
+    joinWindowsPath(input.homeDirectory, ".t3", "userdata", "antigravity-tmp"),
+    joinWindowsPath(input.homeDirectory, ".t3-plus", "tools", "antigravity-acp"),
+    joinWindowsPath(input.homeDirectory, ".t3-plus", "userdata", "antigravity-tmp"),
+  ];
+  const seen = new Set<string>();
+  const unique: string[] = [];
+  for (const candidate of candidates) {
+    const normalized = normalizeWindowsPath(candidate);
+    if (normalized.length === 0 || seen.has(normalized)) continue;
+    const overlapsTarget = normalizedTargets.some(
+      (target) =>
+        target === normalized ||
+        target.startsWith(`${normalized}\\`) ||
+        normalized.startsWith(`${target}\\`),
+    );
+    if (overlapsTarget) continue;
+    seen.add(normalized);
+    unique.push(candidate);
+  }
+  return unique;
+}
+
+export function selectLegacyWindowsDefenderExclusionsToRemove(input: {
+  readonly excludedPaths: readonly string[];
+  readonly legacyExactPaths: readonly string[];
+  readonly legacyInstallDirNames?: readonly string[];
+  readonly targetPaths: readonly string[];
+}): readonly string[] {
+  const normalizedTargets = input.targetPaths
+    .map((entry) => normalizeWindowsPath(entry))
+    .filter((entry) => entry.length > 0);
+  const exactSet = new Set(
+    input.legacyExactPaths
+      .map((entry) => normalizeWindowsPath(entry))
+      .filter((entry) => entry.length > 0),
+  );
+  const dirNameSet = new Set(
+    (input.legacyInstallDirNames ?? LEGACY_WINDOWS_DEFENDER_INSTALL_DIR_NAMES)
+      .map((name) => name.trim().toLowerCase())
+      .filter((name) => name.length > 0),
+  );
+  const matched: string[] = [];
+  for (const rawEntry of input.excludedPaths) {
+    const trimmed = rawEntry.trim();
+    if (trimmed.length === 0 || trimmed.toLowerCase().startsWith("n/a:")) continue;
+    const normalized = normalizeWindowsPath(trimmed);
+    if (normalized.length === 0) continue;
+    const protectsTarget = normalizedTargets.some((target) => {
+      if (target === normalized) return true;
+      return normalized.endsWith("\\")
+        ? target.startsWith(normalized)
+        : target.startsWith(`${normalized}\\`);
+    });
+    if (protectsTarget) continue;
+    if (exactSet.has(normalized)) {
+      matched.push(rawEntry);
+      continue;
+    }
+    const cleaned = trimmed.replace(/\//g, "\\").replace(/\\+$/, "");
+    const lastSlash = cleaned.lastIndexOf("\\");
+    const leaf = (lastSlash >= 0 ? cleaned.slice(lastSlash + 1) : cleaned).toLowerCase();
+    if (leaf.length > 0 && dirNameSet.has(leaf)) {
+      matched.push(rawEntry);
+    }
+  }
+  return matched;
 }
 
 export function isWindowsPathExcluded(
@@ -412,6 +583,12 @@ export class DesktopWindowsDefenderExclusions extends Context.Service<
   {
     readonly state: Effect.Effect<DesktopWindowsDefenderExclusionsState>;
     readonly apply: Effect.Effect<
+      DesktopWindowsDefenderExclusionsState,
+      DesktopWindowsDefenderExclusionsError
+    >;
+    readonly applyWithOptions: (
+      options?: DesktopWindowsDefenderExclusionsApplyOptions,
+    ) => Effect.Effect<
       DesktopWindowsDefenderExclusionsState,
       DesktopWindowsDefenderExclusionsError
     >;
@@ -557,129 +734,154 @@ export const make = Effect.gen(function* () {
     Effect.withSpan("desktop.windowsDefenderExclusions.state"),
   );
 
-  const apply: DesktopWindowsDefenderExclusions["Service"]["apply"] = Effect.gen(function* () {
-    const targets = targetEntries();
-    if (targets.length === 0) {
-      return yield* fail("Windows Defender exclusions are only supported on Windows.");
-    }
+  const applyWithOptions: DesktopWindowsDefenderExclusions["Service"]["applyWithOptions"] =
+    Effect.fn("desktop.windowsDefenderExclusions.apply")(function* (
+      options?: DesktopWindowsDefenderExclusionsApplyOptions,
+    ) {
+      const targets = targetEntries();
+      if (targets.length === 0) {
+        return yield* fail("Windows Defender exclusions are only supported on Windows.");
+      }
 
-    const targetPaths = targets.map((entry) => entry.path);
-    const applyResult = yield* Effect.scoped(
-      Effect.gen(function* () {
-        const tempDir = yield* fs
-          .makeTempDirectoryScoped({ prefix: "t3-defender-" })
-          .pipe(
-            Effect.mapError(() => fail("Could not prepare temporary Windows Defender script.")),
+      const targetPaths = targets.map((entry) => entry.path);
+      const shouldRemoveLegacy = options?.removeLegacyExclusions === true;
+      const removeLegacyPaths = shouldRemoveLegacy
+        ? resolveLegacyWindowsDefenderExactRemovalPaths({
+            platform: environment.platform,
+            homeDirectory: environment.homeDirectory,
+            targetPaths,
+          })
+        : [];
+      const removeLegacyInstallDirNames = shouldRemoveLegacy
+        ? [...LEGACY_WINDOWS_DEFENDER_INSTALL_DIR_NAMES]
+        : [];
+      const applyResult = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const tempDir = yield* fs
+            .makeTempDirectoryScoped({ prefix: "t3-defender-" })
+            .pipe(
+              Effect.mapError(() => fail("Could not prepare temporary Windows Defender script.")),
+            );
+          const inputPath = path.join(tempDir, "input.json");
+          const resultPath = path.join(tempDir, "result.json");
+          const scriptPath = path.join(tempDir, "apply.ps1");
+
+          const encodedInput = yield* encodeApplyInput({
+            paths: targetPaths,
+            ...(removeLegacyPaths.length > 0 ? { removeLegacyPaths: [...removeLegacyPaths] } : {}),
+            ...(removeLegacyInstallDirNames.length > 0 ? { removeLegacyInstallDirNames } : {}),
+          }).pipe(
+            Effect.mapError(() => fail("Could not encode Windows Defender exclusion paths.")),
           );
-        const inputPath = path.join(tempDir, "input.json");
-        const resultPath = path.join(tempDir, "result.json");
-        const scriptPath = path.join(tempDir, "apply.ps1");
 
-        const encodedInput = yield* encodeApplyInput({
-          paths: targetPaths,
-        }).pipe(Effect.mapError(() => fail("Could not encode Windows Defender exclusion paths.")));
-
-        yield* Effect.all([
-          fs.writeFileString(inputPath, encodedInput),
-          // UTF-8 with BOM ensures Windows PowerShell 5.1 parses the script cleanly.
-          fs.writeFileString(scriptPath, `\uFEFF${WINDOWS_DEFENDER_APPLY_SCRIPT}`),
-        ]).pipe(Effect.mapError(() => fail("Could not write temporary Windows Defender script.")));
-
-        const elevated = yield* runPowerShell(WINDOWS_DEFENDER_ELEVATE_SCRIPT, {
-          timeout: APPLY_TIMEOUT,
-          env: {
-            T3_DEFENDER_PS: windowsPowerShellPath(env),
-            T3_DEFENDER_SCRIPT: scriptPath,
-            T3_DEFENDER_INPUT: inputPath,
-            T3_DEFENDER_RESULT: resultPath,
-          },
-        }).pipe(
-          Effect.mapError((error) =>
-            error._tag === "DesktopWindowsDefenderExclusionsError"
-              ? error
-              : fail("Failed to launch elevated Windows PowerShell."),
-          ),
-        );
-
-        if (
-          elevated.exitCode === 1223 ||
-          elevated.stderr.includes("T3_UAC_CANCELLED") ||
-          /canceled by the user/i.test(elevated.stderr)
-        ) {
-          return yield* fail("Administrator permission was cancelled.");
-        }
-
-        const rawResult = yield* fs.readFileString(resultPath).pipe(Effect.option);
-        if (Option.isNone(rawResult)) {
-          const detail = elevated.stderr.trim();
-          return yield* fail(
-            detail.length > 0
-              ? `Windows Defender update failed: ${detail}`
-              : "Windows Defender update did not return a verification result.",
+          yield* Effect.all([
+            fs.writeFileString(inputPath, encodedInput),
+            // UTF-8 with BOM ensures Windows PowerShell 5.1 parses the script cleanly.
+            fs.writeFileString(scriptPath, `\uFEFF${WINDOWS_DEFENDER_APPLY_SCRIPT}`),
+          ]).pipe(
+            Effect.mapError(() => fail("Could not write temporary Windows Defender script.")),
           );
-        }
 
-        const parsedResult = yield* decodeApplyResult(rawResult.value).pipe(
-          Effect.mapError(() => fail("Windows Defender verification output could not be parsed.")),
-        );
-
-        if (!parsedResult.ok) {
-          return yield* fail(
-            parsedResult.error?.trim() || "Failed to add Windows Defender exclusions.",
+          const elevated = yield* runPowerShell(WINDOWS_DEFENDER_ELEVATE_SCRIPT, {
+            timeout: APPLY_TIMEOUT,
+            env: {
+              T3_DEFENDER_PS: windowsPowerShellPath(env),
+              T3_DEFENDER_SCRIPT: scriptPath,
+              T3_DEFENDER_INPUT: inputPath,
+              T3_DEFENDER_RESULT: resultPath,
+            },
+          }).pipe(
+            Effect.mapError((error) =>
+              error._tag === "DesktopWindowsDefenderExclusionsError"
+                ? error
+                : fail("Failed to launch elevated Windows PowerShell."),
+            ),
           );
-        }
 
-        return parsedResult;
-      }),
-    );
+          if (
+            elevated.exitCode === 1223 ||
+            elevated.stderr.includes("T3_UAC_CANCELLED") ||
+            /canceled by the user/i.test(elevated.stderr)
+          ) {
+            return yield* fail("Administrator permission was cancelled.");
+          }
 
-    const nowIso = DateTime.formatIso(yield* DateTime.now);
-    const verifiedPaths = applyResult.excludedPaths.filter(
-      (entry) => entry.trim().length > 0 && !entry.trim().toLowerCase().startsWith("n/a:"),
-    );
+          const rawResult = yield* fs.readFileString(resultPath).pipe(Effect.option);
+          if (Option.isNone(rawResult)) {
+            const detail = elevated.stderr.trim();
+            return yield* fail(
+              detail.length > 0
+                ? `Windows Defender update failed: ${detail}`
+                : "Windows Defender update did not return a verification result.",
+            );
+          }
 
-    const missingAfterApply = targets.filter(
-      (entry) => !isWindowsPathExcluded(entry.path, verifiedPaths),
-    );
+          const parsedResult = yield* decodeApplyResult(rawResult.value).pipe(
+            Effect.mapError(() =>
+              fail("Windows Defender verification output could not be parsed."),
+            ),
+          );
 
-    const nextPersisted: PersistedWindowsDefenderExclusions = {
-      verifiedExcludedPaths: verifiedPaths,
-      lastVerifiedAt: nowIso,
-      dismissedMissingPaths: missingAfterApply.length === 0 ? [] : [],
-    };
-    yield* writePersistedState(nextPersisted).pipe(
-      Effect.tapError((error) =>
-        logWarning("failed to persist verified Windows Defender exclusions", {
-          error: String(error),
+          if (!parsedResult.ok) {
+            return yield* fail(
+              parsedResult.error?.trim() || "Failed to add Windows Defender exclusions.",
+            );
+          }
+
+          return parsedResult;
         }),
-      ),
-      Effect.ignore,
-    );
-
-    if (missingAfterApply.length > 0) {
-      yield* logWarning("Windows Defender exclusions could not be confirmed for all folders", {
-        missing: missingAfterApply.map((entry) => entry.path),
-      });
-      return yield* fail(
-        "Windows Defender exclusions could not be confirmed for all folders. Your device policy or Tamper Protection may manage exclusions.",
       );
-    }
 
-    yield* logInfo("added and verified Windows Defender exclusions", {
-      count: targets.length,
-    });
+      const nowIso = DateTime.formatIso(yield* DateTime.now);
+      const verifiedPaths = applyResult.excludedPaths.filter(
+        (entry) => entry.trim().length > 0 && !entry.trim().toLowerCase().startsWith("n/a:"),
+      );
 
-    const probe = yield* probeDefender;
-    return computeWindowsDefenderExclusionsState({
-      targetEntries: targets,
-      probe: {
-        realTimeProtectionEnabled: probe?.realTimeProtectionEnabled ?? null,
-        canReadExclusions: true,
-        excludedPaths: verifiedPaths,
-      },
-      persisted: nextPersisted,
-    });
-  }).pipe(applyPermit.withPermits(1), Effect.withSpan("desktop.windowsDefenderExclusions.apply"));
+      const missingAfterApply = targets.filter(
+        (entry) => !isWindowsPathExcluded(entry.path, verifiedPaths),
+      );
+
+      const nextPersisted: PersistedWindowsDefenderExclusions = {
+        verifiedExcludedPaths: verifiedPaths,
+        lastVerifiedAt: nowIso,
+        dismissedMissingPaths: missingAfterApply.length === 0 ? [] : [],
+      };
+      yield* writePersistedState(nextPersisted).pipe(
+        Effect.tapError((error) =>
+          logWarning("failed to persist verified Windows Defender exclusions", {
+            error: String(error),
+          }),
+        ),
+        Effect.ignore,
+      );
+
+      if (missingAfterApply.length > 0) {
+        yield* logWarning("Windows Defender exclusions could not be confirmed for all folders", {
+          missing: missingAfterApply.map((entry) => entry.path),
+        });
+        return yield* fail(
+          "Windows Defender exclusions could not be confirmed for all folders. Your device policy or Tamper Protection may manage exclusions.",
+        );
+      }
+
+      yield* logInfo("added and verified Windows Defender exclusions", {
+        count: targets.length,
+        removedLegacyCount: applyResult.removedLegacyPaths?.length ?? 0,
+      });
+
+      const probe = yield* probeDefender;
+      return computeWindowsDefenderExclusionsState({
+        targetEntries: targets,
+        probe: {
+          realTimeProtectionEnabled: probe?.realTimeProtectionEnabled ?? null,
+          canReadExclusions: true,
+          excludedPaths: verifiedPaths,
+        },
+        persisted: nextPersisted,
+      });
+    }, applyPermit.withPermits(1));
+
+  const apply: DesktopWindowsDefenderExclusions["Service"]["apply"] = applyWithOptions();
 
   const dismissPrompt: DesktopWindowsDefenderExclusions["Service"]["dismissPrompt"] = Effect.gen(
     function* () {
@@ -712,6 +914,7 @@ export const make = Effect.gen(function* () {
   return DesktopWindowsDefenderExclusions.of({
     state,
     apply,
+    applyWithOptions,
     dismissPrompt,
   });
 });

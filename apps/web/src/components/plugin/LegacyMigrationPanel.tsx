@@ -22,6 +22,7 @@ export type LegacyCategory =
   | "attachments"
   | "usageDb"
   | "secrets"
+  | "providerAuth"
   | "acpRuntime";
 
 export interface LegacyScanCategory {
@@ -87,7 +88,10 @@ export function pickBestLegacySource(
       src.schemaCompatible &&
       ((src.projectCount ?? 0) > 0 ||
         (src.threadCount ?? 0) > 0 ||
-        src.categories.some((cat) => cat.category === "acpRuntime" && cat.available)),
+        src.categories.some(
+          (cat) =>
+            (cat.category === "acpRuntime" || cat.category === "providerAuth") && cat.available,
+        )),
   );
   if (populated) return populated;
   return (
@@ -106,6 +110,13 @@ function defaultCategoriesForSource(
 
 function canRelaunchDesktopApp(): boolean {
   return typeof window !== "undefined" && typeof window.desktopBridge?.relaunchApp === "function";
+}
+
+function canSyncWindowsDefenderExclusions(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.desktopBridge?.windowsDefenderExclusions?.apply === "function"
+  );
 }
 
 interface LegacyMigrationPanelProps {
@@ -143,6 +154,8 @@ export function LegacyMigrationPanel({
   );
   const [importResult, setImportResult] = useState<LegacyImportResultPayload | null>(null);
   const [categoriesExpanded, setCategoriesExpanded] = useState<boolean>(mode === "panel");
+  const hasDefenderBridge = canSyncWindowsDefenderExclusions();
+  const [syncDefenderExclusions, setSyncDefenderExclusions] = useState<boolean>(hasDefenderBridge);
   const hasAutoScannedRef = useRef<boolean>(initialSources.length > 0);
 
   const hasRelaunchBridge = canRelaunchDesktopApp();
@@ -163,6 +176,8 @@ export function LegacyMigrationPanel({
         return gt("Usage History");
       case "secrets":
         return gt("Provider Secrets");
+      case "providerAuth":
+        return gt("Provider Accounts (Antigravity / Codex)");
       case "acpRuntime":
         return gt("Antigravity ACP Runtime");
     }
@@ -306,12 +321,23 @@ export function LegacyMigrationPanel({
     if (AsyncResult.isSuccess(res) && res.value.result) {
       const payload = res.value.result as LegacyImportResultPayload;
       setImportResult(payload);
-      setBusy(false);
       if (!payload.error) {
+        if (syncDefenderExclusions && hasDefenderBridge) {
+          try {
+            await window.desktopBridge?.windowsDefenderExclusions?.apply({
+              removeLegacyExclusions: true,
+            });
+          } catch {
+            // Non-fatal: data migration already succeeded; Defender exclusions can be retried in Settings.
+          }
+        }
+        setBusy(false);
         onImportFinished?.(payload);
         if (payload.restartRequired && canRelaunchDesktopApp()) {
           await triggerRelaunch();
         }
+      } else {
+        setBusy(false);
       }
     } else {
       const reason = AsyncResult.isFailure(res)
@@ -381,6 +407,9 @@ export function LegacyMigrationPanel({
               const acpCat = src.categories.find(
                 (cat) => cat.category === "acpRuntime" && cat.available,
               );
+              const authCat = src.categories.find(
+                (cat) => cat.category === "providerAuth" && cat.available,
+              );
               return (
                 <label
                   key={src.baseDir}
@@ -420,6 +449,7 @@ export function LegacyMigrationPanel({
                           Projects: <Var>{src.projectCount ?? 0}</Var> · Threads:{" "}
                           <Var>{src.threadCount ?? 0}</Var>
                         </T>
+                        {authCat ? ` · ${authCat.detail}` : ""}
                         {acpCat ? ` · ${acpCat.detail}` : ""}
                       </span>
                     ) : null}
@@ -472,6 +502,23 @@ export function LegacyMigrationPanel({
                 </label>
               ))}
             </div>
+          ) : null}
+
+          {hasDefenderBridge ? (
+            <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={syncDefenderExclusions}
+                disabled={busy || restarting}
+                onChange={(e) => setSyncDefenderExclusions(e.currentTarget.checked)}
+              />
+              <span>
+                <T>
+                  Sync Windows Defender exclusions (add current folders &amp; remove legacy T3
+                  exclusions)
+                </T>
+              </span>
+            </label>
           ) : null}
 
           <div className="flex flex-wrap items-center justify-end gap-2 pt-1">

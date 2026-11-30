@@ -362,7 +362,8 @@ contextBridge.exposeInMainWorld("desktopBridge", {
   },
   windowsDefenderExclusions: {
     getState: () => ipcRenderer.invoke(IpcChannels.WINDOWS_DEFENDER_EXCLUSIONS_GET_STATE_CHANNEL),
-    apply: () => ipcRenderer.invoke(IpcChannels.WINDOWS_DEFENDER_EXCLUSIONS_APPLY_CHANNEL),
+    apply: (options) =>
+      ipcRenderer.invoke(IpcChannels.WINDOWS_DEFENDER_EXCLUSIONS_APPLY_CHANNEL, options),
     dismissPrompt: () =>
       ipcRenderer.invoke(IpcChannels.WINDOWS_DEFENDER_EXCLUSIONS_DISMISS_PROMPT_CHANNEL),
   },

@@ -375,6 +375,12 @@ export const DesktopWindowsDefenderExclusionEntrySchema = Schema.Struct({
 export type DesktopWindowsDefenderExclusionEntry =
   typeof DesktopWindowsDefenderExclusionEntrySchema.Type;
 
+export const DesktopWindowsDefenderExclusionsApplyOptionsSchema = Schema.Struct({
+  removeLegacyExclusions: Schema.optional(Schema.Boolean),
+});
+export type DesktopWindowsDefenderExclusionsApplyOptions =
+  typeof DesktopWindowsDefenderExclusionsApplyOptionsSchema.Type;
+
 export const DesktopWindowsDefenderExclusionsStateSchema = Schema.Struct({
   supported: Schema.Boolean,
   realTimeProtectionEnabled: Schema.NullOr(Schema.Boolean),
@@ -1272,7 +1278,9 @@ export interface DesktopBridge {
   /** Windows-only helper to add Antigravity and T3 Code folders to Windows Defender exclusions. */
   windowsDefenderExclusions?: {
     getState: () => Promise<DesktopWindowsDefenderExclusionsState>;
-    apply: () => Promise<DesktopWindowsDefenderExclusionsState>;
+    apply: (
+      options?: DesktopWindowsDefenderExclusionsApplyOptions,
+    ) => Promise<DesktopWindowsDefenderExclusionsState>;
     dismissPrompt: () => Promise<DesktopWindowsDefenderExclusionsState>;
   };
   webLinks: {

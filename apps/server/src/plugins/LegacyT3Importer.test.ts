@@ -106,6 +106,36 @@ function createLegacyFixture(baseDir: string, label: string) {
     "utf8",
   );
 
+  // Isolated provider sign-in files (Antigravity multi-account tokens + Codex shadow auth)
+  // plus runtime logs/caches that MUST NOT be copied.
+  const agyAccountDir = NodePath.join(
+    userdata,
+    "providers",
+    "antigravity",
+    "df105e20b6d29a8356c3ae3bebe3eccc57360110b25bfd8f2fe386aab18a2267",
+    "antigravity-acp",
+  );
+  NodeFS.mkdirSync(NodePath.join(agyAccountDir, "log"), { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(agyAccountDir, "antigravity-oauth-token"),
+    JSON.stringify({ token: { access_token: `agy-tok-${label}` } }),
+    "utf8",
+  );
+  NodeFS.writeFileSync(
+    NodePath.join(agyAccountDir, "settings.json"),
+    JSON.stringify({ auth: { type: "oauth-personal" } }),
+    "utf8",
+  );
+  NodeFS.writeFileSync(NodePath.join(agyAccountDir, "log", "acp.log"), "transient-log", "utf8");
+
+  const codexShadowDir = NodePath.join(userdata, "providers", "codex", "codex_work", "shadow");
+  NodeFS.mkdirSync(codexShadowDir, { recursive: true });
+  NodeFS.writeFileSync(
+    NodePath.join(codexShadowDir, "auth.json"),
+    JSON.stringify({ access_token: `codex-tok-${label}` }),
+    "utf8",
+  );
+
   return userdata;
 }
 
@@ -168,6 +198,7 @@ describe("Unified T3 Code & T3 Code Plus Read-Only Importer", () => {
           "attachments",
           "usageDb",
           "secrets",
+          "providerAuth",
           "acpRuntime",
         ],
         overwrite: true,
@@ -214,6 +245,23 @@ describe("Unified T3 Code & T3 Code Plus Read-Only Importer", () => {
       assert.isTrue(NodeFS.existsSync(copiedExe));
       assert.isFalse(NodeFS.lstatSync(copiedAcpDir).isSymbolicLink());
       assert.isFalse(NodeFS.lstatSync(copiedExe).isSymbolicLink());
+
+      // Verify isolated provider sign-ins were copied selectively without runtime logs
+      const copiedAgyAcpDir = NodePath.join(
+        targetPlus,
+        "providers",
+        "antigravity",
+        "df105e20b6d29a8356c3ae3bebe3eccc57360110b25bfd8f2fe386aab18a2267",
+        "antigravity-acp",
+      );
+      assert.isTrue(NodeFS.existsSync(NodePath.join(copiedAgyAcpDir, "antigravity-oauth-token")));
+      assert.isTrue(NodeFS.existsSync(NodePath.join(copiedAgyAcpDir, "settings.json")));
+      assert.isFalse(NodeFS.existsSync(NodePath.join(copiedAgyAcpDir, "log", "acp.log")));
+      assert.isTrue(
+        NodeFS.existsSync(
+          NodePath.join(targetPlus, "providers", "codex", "codex_work", "shadow", "auth.json"),
+        ),
+      );
 
       // Telemetry artifacts MUST NOT exist in target
       assert.isFalse(NodeFS.existsSync(NodePath.join(targetPlus, "clerk")));

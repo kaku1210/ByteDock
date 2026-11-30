@@ -77,6 +77,13 @@ const SAMPLE_SCAN: LegacyScanPayload = {
           detail: "secrets/",
         },
         {
+          category: "providerAuth",
+          available: true,
+          fileCount: 3,
+          totalBytes: 2048,
+          detail: "2 Antigravity accounts · 1 Codex account",
+        },
+        {
           category: "acpRuntime",
           available: true,
           fileCount: 3,
@@ -90,14 +97,29 @@ const SAMPLE_SCAN: LegacyScanPayload = {
 };
 
 describe("LegacyMigrationPanel one-click flow", () => {
-  it("auto-scans, selects all available categories including usageDb and acpRuntime, and relaunches in one click", async () => {
+  it("auto-scans, selects all available categories including providerAuth and acpRuntime, syncs Defender exclusions with legacy removal, and relaunches in one click", async () => {
     mockRunInvoke.mockReset();
     const relaunchApp = vi.fn().mockResolvedValue(true);
+    const applyDefender = vi.fn().mockResolvedValue({
+      supported: true,
+      realTimeProtectionEnabled: false,
+      verificationSource: "live",
+      allExcluded: true,
+      entries: [],
+      manualCommand: null,
+      promptDismissed: false,
+      lastVerifiedAt: "2026-11-30T00:00:00.000Z",
+    });
     const originalBridge = window.desktopBridge;
     Object.defineProperty(window, "desktopBridge", {
       configurable: true,
       writable: true,
-      value: { relaunchApp },
+      value: {
+        relaunchApp,
+        windowsDefenderExclusions: {
+          apply: applyDefender,
+        },
+      },
     });
 
     try {
@@ -162,12 +184,14 @@ describe("LegacyMigrationPanel one-click flow", () => {
                 "attachments",
                 "usageDb",
                 "secrets",
+                "providerAuth",
                 "acpRuntime",
               ]),
             }),
           }),
         }),
       );
+      expect(applyDefender).toHaveBeenCalledWith({ removeLegacyExclusions: true });
       expect(relaunchApp).toHaveBeenCalledWith("legacy-t3-migration");
     } finally {
       Object.defineProperty(window, "desktopBridge", {

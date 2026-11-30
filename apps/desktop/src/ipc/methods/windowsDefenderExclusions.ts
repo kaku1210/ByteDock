@@ -1,4 +1,7 @@
-import { DesktopWindowsDefenderExclusionsStateSchema } from "@t3tools/contracts";
+import {
+  DesktopWindowsDefenderExclusionsApplyOptionsSchema,
+  DesktopWindowsDefenderExclusionsStateSchema,
+} from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -17,10 +20,12 @@ export const getWindowsDefenderExclusionsState = makeIpcMethod({
 
 export const applyWindowsDefenderExclusions = makeIpcMethod({
   channel: IpcChannels.WINDOWS_DEFENDER_EXCLUSIONS_APPLY_CHANNEL,
-  payload: Schema.Void,
+  payload: Schema.UndefinedOr(DesktopWindowsDefenderExclusionsApplyOptionsSchema),
   result: DesktopWindowsDefenderExclusionsStateSchema,
-  handler: Effect.fn("desktop.ipc.windowsDefenderExclusions.apply")(function* () {
-    return yield* (yield* DesktopWindowsDefenderExclusions.DesktopWindowsDefenderExclusions).apply;
+  handler: Effect.fn("desktop.ipc.windowsDefenderExclusions.apply")(function* (options) {
+    return yield* (yield* DesktopWindowsDefenderExclusions.DesktopWindowsDefenderExclusions).applyWithOptions(
+      options,
+    );
   }),
 });
 

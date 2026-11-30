@@ -1,5 +1,8 @@
 import { thrownErrorMessage } from "@t3tools/client-runtime/errors";
-import type { DesktopWindowsDefenderExclusionKind } from "@t3tools/contracts";
+import type {
+  DesktopWindowsDefenderExclusionKind,
+  DesktopWindowsDefenderExclusionsApplyOptions,
+} from "@t3tools/contracts";
 import { msg, T, useGT, useMessages } from "gt-react";
 import {
   CheckCircle2Icon,
@@ -67,11 +70,13 @@ export function useDesktopWindowsDefenderExclusions() {
     };
   }, []);
 
-  const apply = async (): Promise<boolean> => {
+  const apply = async (
+    options?: DesktopWindowsDefenderExclusionsApplyOptions,
+  ): Promise<boolean> => {
     if (!bridge || applying) return false;
     setApplying(true);
     try {
-      await bridge.apply();
+      await bridge.apply(options);
       refreshDesktopWindowsDefenderExclusionsState();
       toastManager.add(
         stackedThreadToast({
@@ -162,6 +167,7 @@ export function WindowsDefenderExclusionsSettingsRow(props?: {
   const resolve = useMessages();
   const { state, isPending, applying, copied, apply, copyManualCommand } =
     useDesktopWindowsDefenderExclusions();
+  const [removeLegacyExclusions, setRemoveLegacyExclusions] = useState(true);
 
   if (!state?.supported) return null;
 
@@ -231,6 +237,17 @@ export function WindowsDefenderExclusionsSettingsRow(props?: {
               </li>
             ))}
           </ul>
+          <label className="flex cursor-pointer items-center gap-2 pt-0.5 text-2xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={removeLegacyExclusions}
+              disabled={applying}
+              onChange={(event) => setRemoveLegacyExclusions(event.currentTarget.checked)}
+            />
+            <span>
+              <T>Also remove legacy T3 Code / T3 Code Plus exclusions</T>
+            </span>
+          </label>
         </div>
       }
       control={
@@ -239,7 +256,7 @@ export function WindowsDefenderExclusionsSettingsRow(props?: {
             size="sm"
             variant={state.allExcluded ? "outline" : "default"}
             disabled={applying || isPending}
-            onClick={() => void apply()}
+            onClick={() => void apply({ removeLegacyExclusions })}
           >
             <ShieldCheckIcon aria-hidden className="size-3.5" />
             {applying ? (

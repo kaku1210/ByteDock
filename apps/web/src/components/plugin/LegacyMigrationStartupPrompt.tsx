@@ -91,7 +91,10 @@ export function LegacyMigrationStartupPrompt() {
       const hasMigratableContent =
         (best.projectCount ?? 0) > 0 ||
         (best.threadCount ?? 0) > 0 ||
-        best.categories.some((cat) => cat.category === "acpRuntime" && cat.available);
+        best.categories.some(
+          (cat) =>
+            (cat.category === "acpRuntime" || cat.category === "providerAuth") && cat.available,
+        );
       if (!hasMigratableContent) return;
       setScanPayload(payload);
       setOpen(true);

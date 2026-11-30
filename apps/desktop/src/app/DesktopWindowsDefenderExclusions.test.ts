@@ -18,6 +18,7 @@ const makeEnvironment = (
   input: {
     readonly platform: NodeJS.Platform;
     readonly isPackaged: boolean;
+    readonly homeDirectory?: string;
     readonly baseDir: string;
     readonly stateDir: string;
   },
@@ -26,6 +27,7 @@ const makeEnvironment = (
     path,
     platform: input.platform,
     isPackaged: input.isPackaged,
+    homeDirectory: input.homeDirectory ?? "C:\\Users\\demo",
     baseDir: input.baseDir,
     stateDir: input.stateDir,
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
@@ -371,6 +373,103 @@ it.layer(NodeServices.layer)("DesktopWindowsDefenderExclusions", (it) => {
           spawner,
         });
         expect((yield* serviceB.state).promptDismissed).toBe(false);
+      }),
+  );
+
+  it.effect(
+    "passes legacy T3 removal targets when applyWithOptions enables removeLegacyExclusions without touching current targets or unrelated repos",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const baseDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-def-legacy-" });
+        const stateDir = path.join(baseDir, "userdata");
+        yield* fs.makeDirectory(stateDir, { recursive: true });
+
+        const exactLegacy =
+          DesktopWindowsDefenderExclusions.resolveLegacyWindowsDefenderExactRemovalPaths({
+            platform: "win32",
+            homeDirectory: "C:\\Users\\demo",
+            targetPaths: [
+              "C:\\Users\\demo\\.bytedock\\tools\\antigravity-acp",
+              "C:\\Users\\demo\\.bytedock\\userdata\\antigravity-tmp",
+              "E:\\Program\\ByteDock",
+            ],
+          });
+        expect(exactLegacy).toEqual([
+          "C:\\Users\\demo\\.t3\\tools\\antigravity-acp",
+          "C:\\Users\\demo\\.t3\\userdata\\antigravity-tmp",
+          "C:\\Users\\demo\\.t3-plus\\tools\\antigravity-acp",
+          "C:\\Users\\demo\\.t3-plus\\userdata\\antigravity-tmp",
+        ]);
+
+        const selectedToRemove =
+          DesktopWindowsDefenderExclusions.selectLegacyWindowsDefenderExclusionsToRemove({
+            excludedPaths: [
+              "C:\\Users\\demo\\.t3-plus\\tools\\antigravity-acp",
+              "C:\\Users\\demo\\.t3-plus\\userdata\\antigravity-tmp",
+              "D:\\AI Program Files\\T3 Code Plus",
+              "D:\\Project\\AgentLearn\\t3code",
+              "E:\\Program\\ByteDock",
+              "E:\\Program",
+            ],
+            legacyExactPaths: exactLegacy,
+            targetPaths: [
+              "C:\\Users\\demo\\.bytedock\\tools\\antigravity-acp",
+              "C:\\Users\\demo\\.bytedock\\userdata\\antigravity-tmp",
+              "E:\\Program\\ByteDock",
+            ],
+          });
+        expect(selectedToRemove).toEqual([
+          "C:\\Users\\demo\\.t3-plus\\tools\\antigravity-acp",
+          "C:\\Users\\demo\\.t3-plus\\userdata\\antigravity-tmp",
+          "D:\\AI Program Files\\T3 Code Plus",
+        ]);
+
+        const capturedPayloads: Array<{
+          readonly paths: string[];
+          readonly removeLegacyPaths?: string[];
+          readonly removeLegacyInstallDirNames?: string[];
+        }> = [];
+        const { spawner } = yield* makeFakeDefenderSpawner({
+          probe: () => ({
+            stdout: encodeProbe({
+              realTimeProtectionEnabled: false,
+              canReadExclusions: false,
+              excludedPaths: [],
+            }),
+          }),
+          apply: ({ fs: innerFs, inputPath, resultPath }) =>
+            Effect.gen(function* () {
+              const raw = yield* innerFs.readFileString(inputPath);
+              const parsed = JSON.parse(raw) as (typeof capturedPayloads)[number];
+              capturedPayloads.push(parsed);
+              yield* innerFs.writeFileString(
+                resultPath,
+                JSON.stringify({
+                  ok: true,
+                  excludedPaths: parsed.paths,
+                  removedLegacyPaths: ["C:\\Users\\demo\\.t3-plus\\tools\\antigravity-acp"],
+                  error: null,
+                }),
+              );
+              return { exitCode: 0 };
+            }),
+        });
+
+        const service = yield* makeService({
+          platform: "win32",
+          isPackaged: true,
+          baseDir,
+          stateDir,
+          executablePath: "E:\\Program\\ByteDock\\ByteDock.exe",
+          spawner,
+        });
+
+        const applied = yield* service.applyWithOptions({ removeLegacyExclusions: true });
+        expect(applied.allExcluded).toBe(true);
+        expect(capturedPayloads[0]?.removeLegacyPaths).toEqual(exactLegacy);
+        expect(capturedPayloads[0]?.removeLegacyInstallDirNames).toContain("T3 Code Plus");
       }),
   );
 });
