@@ -52,8 +52,17 @@
   3. 复验 `check-seams.ts --base upstream-t3code-base`、`check-zero-telemetry.ts`、类型检查与定向回归。
 - 完整分诊机制见 [docs/bytedock/05-upstream-radar-workflow.md](docs/bytedock/05-upstream-radar-workflow.md)。
 
-## 6. Windows 桌面端打包与发布约定
+## 6. 分支开发、Worktree 与合入规范
 
+- **日常开发分支**：日常开发一律在 `develop` 或从 `develop` 拉出的特性分支（如 `feat/*`）上进行，**不在 `main` 上直接进行日常开发**：
+  - 简单开发、局部修复与小优化可直接在 `develop` 进行；
+  - 大功能变动、跨模块重构或长周期需求一律从 `develop` 开新分支（`feat/*` 等）独立推进。
+- **本地 Worktree 协作**：本地可保留 `main` 分支源码检出，并通过 `git worktree` 在独立目录拉出 `develop` / `feat/*` 分支并行开发（遵循下方 `Extra checkouts` 约定，worktree 放同级目录而非 `/tmp`）。
+- **统一合入 `main`**：所有通过验证的开发内容最终统一合入 `main`；确认发版后再将 `develop` / 特性分支合并进 `main`，并同步远端分支。
+
+## 7. Windows 桌面端打包与发布约定
+
+- **打包基线与时机**：所有正式/验收打包统一**基于 `main` 分支**进行；大功能合入 `main` 后执行打包，简单优化完成后视实际需要决定是否打包。
 - 标准打包命令（无需手工改写 `apps/desktop/package.json` 版本号，脚本会自动临时注入并还原）：
   ```powershell
   node scripts/build-desktop-artifact.ts --platform win --target nsis --arch x64 --build-version <ver> --output-dir release
@@ -67,7 +76,7 @@
   - 打包中断或结束后检查 `.desktop-build.lock` 与 `git status`，确保临时修改的 `package.json` 已恢复干净。
 - 发布版本与安装包上传需由开发者明确授权（不自动在每次合并 `main` 时静默发布）。
 
-## 7. ByteDock 文档与进度入口
+## 8. ByteDock 文档与进度入口
 
 - 核心架构设计总索引：[docs/bytedock/README.md](docs/bytedock/README.md)
 - 开发进度与发布总账：[docs/bytedock/DEVELOPMENT_STATUS.md](docs/bytedock/DEVELOPMENT_STATUS.md)
